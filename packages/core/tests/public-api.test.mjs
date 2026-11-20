@@ -13,7 +13,12 @@ test('the package exposes exactly the intended public surface', () => {
     'InvalidArticleNameError',
     'InvalidArticleSkuError',
     'InvalidArticleUnitOfMeasureError',
+    'InvalidWarehouseIdError',
+    'InvalidWarehouseNameError',
     'Sku',
     'UnitOfMeasure',
+    'Warehouse',
+    'WarehouseError',
+    'WarehouseId',
   ]);
 });
