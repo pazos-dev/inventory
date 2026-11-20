@@ -1,0 +1,4 @@
+# Un paquete publicable por artefacto. `packages/core` es el motor; cada extension vive en su
+# propio paquete para que un host instale solo el core y las extensiones que realmente necesita.
+packages:
+  - 'packages/*'

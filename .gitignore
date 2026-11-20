@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+*.tgz
+# Las credenciales del registry no pertenecen al repositorio: `npm login` las escribe en ~/.npmrc.
+.npmrc

@@ -1,0 +1,33 @@
+{
+  "name": "@pazos-dev/inventory-core",
+  "version": "0.0.0",
+  "description": "Nucleo de inventario reutilizable: dominio y casos de uso sin dependencias de transporte ni de base de datos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pazos-dev/inventory.git",
+    "directory": "packages/core"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
