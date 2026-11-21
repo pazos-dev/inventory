@@ -11,4 +11,9 @@ export class NumberRules {
   static isNonNegativeInteger(value: unknown): value is number {
     return NumberRules.isSafeInteger(value) && value >= 0;
   }
+
+  /** Entero de un hecho que mueve existencia: mayor que cero. */
+  static isPositiveInteger(value: unknown): value is number {
+    return NumberRules.isSafeInteger(value) && value > 0;
+  }
 }

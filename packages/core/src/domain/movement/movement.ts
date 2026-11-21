@@ -1,0 +1,43 @@
+import { ArticleId } from '../article/index.js';
+import type { Quantity } from '../shared/value-objects/quantity.js';
+import type { WarehouseId } from '../warehouse/index.js';
+import type { CreateMovementDto } from './dto.js';
+import { MovementRules, type MovementKind } from './rules.js';
+import { MovementId } from './value-objects/movement-id.js';
+
+/**
+ * Movimiento de existencia: un hecho del historial de un articulo entre almacenes.
+ *
+ * Entidad: cada movimiento tiene identidad propia y no se corrige; si hubo un error, se registra
+ * otro que lo compensa. La cantidad es siempre positiva y la clase —entrada, salida o traslado—
+ * la deduce el core a partir de los almacenes.
+ *
+ * El constructor solo asigna: cada dato pasa por su regla, y la regla es la que valida o falla.
+ * `occurredAt` es la fecha del negocio; el movimiento no consulta si el articulo o los almacenes
+ * existen, porque el dominio no tiene repositorios.
+ */
+export class Movement {
+  readonly id: MovementId;
+  readonly articleId: ArticleId;
+  readonly origin: WarehouseId | null;
+  readonly destination: WarehouseId | null;
+  readonly kind: MovementKind;
+  readonly quantity: Quantity;
+  readonly occurredAt: Date;
+
+  constructor(dto: CreateMovementDto) {
+    this.id = new MovementId(dto.id);
+    this.articleId = new ArticleId(dto.articleId);
+    this.origin = MovementRules.warehouseOrNull(dto.originWarehouseId);
+    this.destination = MovementRules.warehouseOrNull(dto.destinationWarehouseId);
+    this.quantity = MovementRules.quantity(dto.quantity);
+    this.occurredAt = MovementRules.occurredAt(dto.occurredAt);
+    this.kind = MovementRules.kind(this.origin, this.destination);
+    Object.freeze(this);
+  }
+
+  /** Igualdad por identidad: dos movimientos con el mismo id son el mismo hecho. */
+  equals(other: Movement): boolean {
+    return this.id.equals(other.id);
+  }
+}
