@@ -1,16 +1,16 @@
-import { InvalidArticleUnitOfMeasureError } from '../errors.js';
-import { isValidUnitOfMeasure, normalizeUnitOfMeasure } from '../rules.js';
+import { ArticleError } from '../errors.js';
+import { ArticleRules } from '../rules.js';
 
 /** Unidad de conteo del articulo, normalizada a minusculas. */
 export class UnitOfMeasure {
   readonly value: string;
 
   constructor(value: string) {
-    if (!isValidUnitOfMeasure(value)) {
-      throw new InvalidArticleUnitOfMeasureError('unitOfMeasure must be a non-empty string');
+    if (!ArticleRules.isValidUnitOfMeasure(value)) {
+      throw ArticleError.invalidUnitOfMeasure();
     }
 
-    this.value = normalizeUnitOfMeasure(value);
+    this.value = ArticleRules.normalizeUnitOfMeasure(value);
     Object.freeze(this);
   }
 

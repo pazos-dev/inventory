@@ -1,16 +1,16 @@
-import { InvalidArticleSkuError } from '../errors.js';
-import { isValidSku, normalizeSku } from '../rules.js';
+import { ArticleError } from '../errors.js';
+import { ArticleRules } from '../rules.js';
 
 /** Codigo del articulo, normalizado a mayusculas. */
 export class Sku {
   readonly value: string;
 
   constructor(value: string) {
-    if (!isValidSku(value)) {
-      throw new InvalidArticleSkuError('sku must be a non-empty string');
+    if (!ArticleRules.isValidSku(value)) {
+      throw ArticleError.invalidSku();
     }
 
-    this.value = normalizeSku(value);
+    this.value = ArticleRules.normalizeSku(value);
     Object.freeze(this);
   }
 

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  ArticleError,
   ArticleId,
-  InvalidArticleIdError,
-  InvalidWarehouseIdError,
   Quantity,
   Stock,
+  WarehouseError,
   WarehouseId,
 } from '../../dist/index.js';
 
@@ -57,16 +57,16 @@ test('decreasing a stock takes only the quantity and can reach zero', () => {
   assert.equal(stock.decrease(new Quantity(10)).isEmpty, true);
 });
 
-test('a stock rejects an empty article identity', () => {
+test('a stock rejects an invalid article identity', () => {
   assert.throws(
     () => new Stock({ ...dto, articleId: '  ' }),
-    (error) => error instanceof InvalidArticleIdError,
+    (error) => error instanceof ArticleError && error.name === 'InvalidArticleIdError',
   );
 });
 
-test('a stock rejects an empty warehouse identity', () => {
+test('a stock rejects an invalid warehouse identity', () => {
   assert.throws(
     () => new Stock({ ...dto, warehouseId: '' }),
-    (error) => error instanceof InvalidWarehouseIdError,
+    (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseIdError',
   );
 });

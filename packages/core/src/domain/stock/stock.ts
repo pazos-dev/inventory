@@ -2,8 +2,7 @@ import { ArticleId } from '../article/index.js';
 import { Quantity } from '../shared/value-objects/quantity.js';
 import { WarehouseId } from '../warehouse/index.js';
 import type { CreateStockDto } from './dto.js';
-import { InsufficientStockError } from './errors.js';
-import { canCover } from './rules.js';
+import { StockRules } from './rules.js';
 
 /**
  * Existencia de un articulo dentro de un almacen.
@@ -37,15 +36,9 @@ export class Stock {
     return this.next(this.quantity.add(quantity));
   }
 
-  /** Resta existencia. Si no alcanza, no hay existencia parcial: falla y la actual queda intacta. */
+  /** Resta existencia. Si no alcanza, la regla falla y la existencia actual queda intacta. */
   decrease(quantity: Quantity): Stock {
-    if (!canCover(this.quantity, quantity)) {
-      throw new InsufficientStockError(
-        `insufficient stock: available ${this.quantity.value}, requested ${quantity.value}`,
-      );
-    }
-
-    return this.next(this.quantity.subtract(quantity));
+    return this.next(StockRules.quantityAfterDecrease(this.quantity, quantity));
   }
 
   /** Igualdad por identidad: mismo articulo en el mismo almacen. La cantidad no la define. */

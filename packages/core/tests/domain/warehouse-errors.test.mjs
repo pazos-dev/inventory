@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  DomainError,
-  InvalidWarehouseNameError,
-  Warehouse,
-  WarehouseError,
-} from '../../dist/index.js';
+import { DomainError, Warehouse, WarehouseError } from '../../dist/index.js';
 
 const dto = { id: 'WH-1', name: 'Deposito central' };
 
@@ -19,10 +14,10 @@ test('a warehouse error is also a domain error', () => {
     thrown = error;
   }
 
-  assert.ok(thrown instanceof InvalidWarehouseNameError);
   assert.ok(thrown instanceof WarehouseError);
   assert.ok(thrown instanceof DomainError);
   assert.ok(thrown instanceof Error);
+  assert.equal(thrown.name, 'InvalidWarehouseNameError');
 });
 
 test('a warehouse error is not an article error', () => {
@@ -30,8 +25,6 @@ test('a warehouse error is not an article error', () => {
     () => new Warehouse({ ...dto, name: ' ' }),
     (error) => error.name === 'InvalidWarehouseNameError' && !/Article/.test(error.name),
   );
-
-  assert.equal(new WarehouseError('x').name, 'WarehouseError');
 });
 
 test('catching the domain error catches the warehouse error', () => {

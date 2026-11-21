@@ -3,16 +3,23 @@ import { DomainError } from '../shared/errors/domain-error.js';
 /**
  * Raiz de los errores del agregado articulo.
  *
- * La jerarquia es DomainError -> ArticleError -> error concreto, asi un adaptador puede atrapar
- * "cualquier problema de article" sin enumerar cada caso, y el host atrapar "cualquier error de
- * negocio" sin saber nada del core.
+ * La jerarquia es DomainError -> ArticleError, y cada caso se construye con un metodo estatico
+ * nombrado: un solo import, y el error sigue diciendo cual regla se rompio en `error.name`.
  */
-export class ArticleError extends DomainError {}
+export class ArticleError extends DomainError {
+  static invalidId(message = 'article id must be a non-empty string'): ArticleError {
+    return new ArticleError(message, 'InvalidArticleIdError');
+  }
 
-export class InvalidArticleIdError extends ArticleError {}
+  static invalidSku(message = 'sku must be a non-empty string'): ArticleError {
+    return new ArticleError(message, 'InvalidArticleSkuError');
+  }
 
-export class InvalidArticleSkuError extends ArticleError {}
+  static invalidName(message = 'article name must be a non-empty string'): ArticleError {
+    return new ArticleError(message, 'InvalidArticleNameError');
+  }
 
-export class InvalidArticleNameError extends ArticleError {}
-
-export class InvalidArticleUnitOfMeasureError extends ArticleError {}
+  static invalidUnitOfMeasure(message = 'unitOfMeasure must be a non-empty string'): ArticleError {
+    return new ArticleError(message, 'InvalidArticleUnitOfMeasureError');
+  }
+}

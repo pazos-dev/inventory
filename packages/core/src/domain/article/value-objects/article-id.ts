@@ -1,16 +1,16 @@
-import { isNonEmptyText, normalizeText } from '../../shared/rules/text.js';
-import { InvalidArticleIdError } from '../errors.js';
+import { TextRules } from '../../shared/rules/text.js';
+import { ArticleError } from '../errors.js';
 
 /** Identidad del articulo: dos identificadores con el mismo texto son el mismo articulo. */
 export class ArticleId {
   readonly value: string;
 
   constructor(value: string) {
-    if (!isNonEmptyText(value)) {
-      throw new InvalidArticleIdError('article id must be a non-empty string');
+    if (!TextRules.isNonEmptyText(value)) {
+      throw ArticleError.invalidId();
     }
 
-    this.value = normalizeText(value);
+    this.value = TextRules.normalizeText(value);
     Object.freeze(this);
   }
 

@@ -3,11 +3,8 @@ import test from 'node:test';
 
 import {
   Article,
+  ArticleError,
   ArticleId,
-  InvalidArticleIdError,
-  InvalidArticleNameError,
-  InvalidArticleSkuError,
-  InvalidArticleUnitOfMeasureError,
   Sku,
   UnitOfMeasure,
 } from '../../dist/index.js';
@@ -52,31 +49,31 @@ test('two articles with the same identity are equal', () => {
   assert.equal(article.equals(otherIdentity), false);
 });
 
-test('an article rejects an empty sku', () => {
+test('an article rejects an invalid sku with the sku error', () => {
   assert.throws(
     () => new Article({ ...dto, sku: '   ' }),
-    (error) => error instanceof InvalidArticleSkuError,
+    (error) => error instanceof ArticleError && error.name === 'InvalidArticleSkuError',
   );
 });
 
-test('an article rejects an empty name', () => {
+test('an article rejects an invalid name with the name error', () => {
   assert.throws(
     () => new Article({ ...dto, name: '' }),
-    (error) => error instanceof InvalidArticleNameError,
+    (error) => error instanceof ArticleError && error.name === 'InvalidArticleNameError',
   );
 });
 
-test('an article rejects an empty unit of measure', () => {
+test('an article rejects an invalid unit of measure with the unit error', () => {
   assert.throws(
     () => new Article({ ...dto, unitOfMeasure: '  ' }),
-    (error) => error instanceof InvalidArticleUnitOfMeasureError,
+    (error) => error instanceof ArticleError && error.name === 'InvalidArticleUnitOfMeasureError',
   );
 });
 
-test('an article rejects an empty identity', () => {
+test('an article rejects an invalid identity with the id error', () => {
   assert.throws(
     () => new Article({ ...dto, id: ' ' }),
-    (error) => error instanceof InvalidArticleIdError,
+    (error) => error instanceof ArticleError && error.name === 'InvalidArticleIdError',
   );
 });
 
@@ -85,7 +82,7 @@ test('an article rejects a dto without its required text', () => {
 
   assert.throws(
     () => new Article(incomplete),
-    (error) => error instanceof InvalidArticleUnitOfMeasureError,
+    (error) => error instanceof ArticleError && error.name === 'InvalidArticleUnitOfMeasureError',
   );
 });
 

@@ -3,11 +3,14 @@ import { DomainError } from '../shared/errors/domain-error.js';
 /**
  * Raiz de los errores del agregado almacen.
  *
- * Mantiene la misma jerarquia que Article: DomainError -> WarehouseError -> error concreto, para
- * que un adaptador distinga el agregado que fallo sin enumerar cada caso.
+ * Misma jerarquia que el resto: DomainError -> WarehouseError, con un metodo estatico por caso.
  */
-export class WarehouseError extends DomainError {}
+export class WarehouseError extends DomainError {
+  static invalidId(message = 'warehouse id must be a non-empty string'): WarehouseError {
+    return new WarehouseError(message, 'InvalidWarehouseIdError');
+  }
 
-export class InvalidWarehouseIdError extends WarehouseError {}
-
-export class InvalidWarehouseNameError extends WarehouseError {}
+  static invalidName(message = 'warehouse name must be a non-empty string'): WarehouseError {
+    return new WarehouseError(message, 'InvalidWarehouseNameError');
+  }
+}

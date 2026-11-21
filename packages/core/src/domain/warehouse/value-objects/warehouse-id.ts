@@ -1,16 +1,16 @@
-import { isNonEmptyText, normalizeText } from '../../shared/rules/text.js';
-import { InvalidWarehouseIdError } from '../errors.js';
+import { TextRules } from '../../shared/rules/text.js';
+import { WarehouseError } from '../errors.js';
 
 /** Identidad del almacen: dos identificadores con el mismo texto son el mismo almacen. */
 export class WarehouseId {
   readonly value: string;
 
   constructor(value: string) {
-    if (!isNonEmptyText(value)) {
-      throw new InvalidWarehouseIdError('warehouse id must be a non-empty string');
+    if (!TextRules.isNonEmptyText(value)) {
+      throw WarehouseError.invalidId();
     }
 
-    this.value = normalizeText(value);
+    this.value = TextRules.normalizeText(value);
     Object.freeze(this);
   }
 

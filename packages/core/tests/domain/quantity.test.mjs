@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { InvalidQuantityError, Quantity, QuantityError } from '../../dist/index.js';
+import { DomainError, Quantity, QuantityError } from '../../dist/index.js';
 
 test('a quantity is a non-negative integer', () => {
   const quantity = new Quantity(7);
@@ -28,7 +28,10 @@ test('a quantity rejects negatives, fractions and non numbers', () => {
   for (const value of [-1, 1.5, '7', null, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(
       () => new Quantity(value),
-      (error) => error instanceof InvalidQuantityError && error instanceof QuantityError,
+      (error) =>
+        error instanceof QuantityError &&
+        error instanceof DomainError &&
+        error.name === 'InvalidQuantityError',
     );
   }
 });
@@ -36,6 +39,6 @@ test('a quantity rejects negatives, fractions and non numbers', () => {
 test('subtracting more than available is a quantity error, not a stock decision', () => {
   assert.throws(
     () => new Quantity(3).subtract(new Quantity(4)),
-    (error) => error instanceof InvalidQuantityError,
+    (error) => error instanceof QuantityError && error.name === 'InvalidQuantityError',
   );
 });

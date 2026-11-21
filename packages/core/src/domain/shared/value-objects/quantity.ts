@@ -1,5 +1,5 @@
-import { InvalidQuantityError } from '../errors/quantity-errors.js';
-import { isNonNegativeInteger } from '../rules/number.js';
+import { QuantityError } from '../errors/quantity-errors.js';
+import { NumberRules } from '../rules/number.js';
 
 /**
  * Cantidad de unidades de un articulo.
@@ -11,8 +11,8 @@ export class Quantity {
   readonly value: number;
 
   constructor(value: number) {
-    if (!isNonNegativeInteger(value)) {
-      throw new InvalidQuantityError('quantity must be a non-negative safe integer');
+    if (!NumberRules.isNonNegativeInteger(value)) {
+      throw QuantityError.invalid();
     }
 
     this.value = value;

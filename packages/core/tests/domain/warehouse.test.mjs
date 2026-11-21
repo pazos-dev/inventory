@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  InvalidWarehouseIdError,
-  InvalidWarehouseNameError,
-  Warehouse,
-  WarehouseId,
-} from '../../dist/index.js';
+import { Warehouse, WarehouseError, WarehouseId } from '../../dist/index.js';
 
 const dto = { id: ' WH-1 ', name: '  Deposito central  ' };
 
@@ -36,24 +31,24 @@ test('two warehouses with the same identity are equal', () => {
   assert.equal(warehouse.equals(new Warehouse({ ...dto, id: 'WH-2' })), false);
 });
 
-test('a warehouse rejects an empty name', () => {
+test('a warehouse rejects an invalid name with the name error', () => {
   assert.throws(
     () => new Warehouse({ ...dto, name: '   ' }),
-    (error) => error instanceof InvalidWarehouseNameError,
+    (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseNameError',
   );
 });
 
-test('a warehouse rejects an empty identity', () => {
+test('a warehouse rejects an invalid identity with the id error', () => {
   assert.throws(
     () => new Warehouse({ ...dto, id: ' ' }),
-    (error) => error instanceof InvalidWarehouseIdError,
+    (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseIdError',
   );
 });
 
 test('a warehouse rejects a dto without its required text', () => {
   assert.throws(
     () => new Warehouse({ id: 'WH-1' }),
-    (error) => error instanceof InvalidWarehouseNameError,
+    (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseNameError',
   );
 });
 

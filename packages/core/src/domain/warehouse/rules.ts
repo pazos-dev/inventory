@@ -1,13 +1,19 @@
-import { isNonEmptyText, normalizeText } from '../shared/rules/text.js';
+import { TextRules } from '../shared/rules/text.js';
+import { WarehouseError } from './errors.js';
 
-/**
- * El nombre del almacen es texto para personas: se recorta y conserva su grafia.
- * No se exige unicidad aca: dos depositos pueden llamarse igual y distinguirse por identidad.
- */
-export function isValidWarehouseName(value: unknown): value is string {
-  return isNonEmptyText(value);
-}
+/** Reglas del almacen. */
+export class WarehouseRules {
+  private constructor() {}
 
-export function normalizeWarehouseName(value: string): string {
-  return normalizeText(value);
+  /**
+   * El nombre es texto para personas: se recorta y conserva su grafia, o falla.
+   * No se exige unicidad aca: dos depositos pueden llamarse igual y distinguirse por identidad.
+   */
+  static name(value: unknown): string {
+    if (!TextRules.isNonEmptyText(value)) {
+      throw WarehouseError.invalidName();
+    }
+
+    return TextRules.normalizeText(value);
+  }
 }

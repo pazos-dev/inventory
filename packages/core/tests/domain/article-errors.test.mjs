@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  Article,
-  ArticleError,
-  DomainError,
-  InvalidArticleNameError,
-  InvalidArticleSkuError,
-} from '../../dist/index.js';
+import { Article, ArticleError, DomainError } from '../../dist/index.js';
 
 const dto = { id: 'ART-1', sku: 'ABC-1', name: 'Tornillo', unitOfMeasure: 'un' };
 
@@ -20,13 +14,13 @@ test('an entity error is also a domain error', () => {
     thrown = error;
   }
 
-  assert.ok(thrown instanceof InvalidArticleSkuError);
   assert.ok(thrown instanceof ArticleError);
   assert.ok(thrown instanceof DomainError);
   assert.ok(thrown instanceof Error);
+  assert.equal(thrown.name, 'InvalidArticleSkuError');
 });
 
-test('each error keeps its own class name', () => {
+test('every article error keeps its own name', () => {
   assert.throws(
     () => new Article({ ...dto, sku: '' }),
     (error) => error.name === 'InvalidArticleSkuError',
@@ -35,15 +29,16 @@ test('each error keeps its own class name', () => {
     () => new Article({ ...dto, name: '' }),
     (error) => error.name === 'InvalidArticleNameError',
   );
-
-  assert.equal(new ArticleError('x').name, 'ArticleError');
-  assert.equal(new DomainError('x').name, 'DomainError');
+  assert.throws(
+    () => new Article({ ...dto, id: '' }),
+    (error) => error.name === 'InvalidArticleIdError',
+  );
 });
 
-test('catching the domain error catches every article error', () => {
+test('catching the article error catches every case without imports per case', () => {
   assert.throws(
     () => new Article({ ...dto, name: '   ' }),
-    (error) => error instanceof DomainError && /name/.test(error.message),
+    (error) => error instanceof ArticleError && /name/.test(error.message),
   );
 });
 

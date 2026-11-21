@@ -1,9 +1,14 @@
-/** Entero exacto y seguro: fuera de este rango los calculos dejan de ser confiables. */
-export function isSafeIntegerNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value);
-}
+/** Reglas numericas que comparten las entidades. */
+export class NumberRules {
+  private constructor() {}
 
-/** Entero que representa una existencia: nunca negativo. */
-export function isNonNegativeInteger(value: unknown): value is number {
-  return isSafeIntegerNumber(value) && value >= 0;
+  /** Entero exacto y seguro: fuera de este rango los calculos dejan de ser confiables. */
+  static isSafeInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value);
+  }
+
+  /** Entero que representa una existencia: nunca negativo. */
+  static isNonNegativeInteger(value: unknown): value is number {
+    return NumberRules.isSafeInteger(value) && value >= 0;
+  }
 }
