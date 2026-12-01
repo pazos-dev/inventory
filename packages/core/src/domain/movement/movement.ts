@@ -1,4 +1,4 @@
-import { ArticleId } from '../article/index.js';
+import { ArticleId } from '../shared/index.js';
 import type { Quantity } from '../shared/value-objects/quantity.js';
 import type { WarehouseId } from '../warehouse/index.js';
 import type { CreateMovementDto } from './dto.js';

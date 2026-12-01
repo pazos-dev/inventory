@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  ArticleError,
   ArticleId,
+  ArticleIdError,
   Quantity,
   Stock,
   WarehouseError,
@@ -60,7 +60,7 @@ test('decreasing a stock takes only the quantity and can reach zero', () => {
 test('a stock rejects an invalid article identity', () => {
   assert.throws(
     () => new Stock({ ...dto, articleId: '  ' }),
-    (error) => error instanceof ArticleError && error.name === 'InvalidArticleIdError',
+    (error) => error instanceof ArticleIdError && error.name === 'InvalidArticleIdError',
   );
 });
 
