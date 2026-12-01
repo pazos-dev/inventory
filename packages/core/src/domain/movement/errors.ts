@@ -31,4 +31,15 @@ export class MovementError extends DomainError {
   ): MovementError {
     return new MovementError(message, 'InvalidMovementSelfTransferError');
   }
+
+  /**
+   * El articulo no existe en el catalogo.
+   *
+   * No es una regla del movimiento: la deduce el caso de uso, que es el unico que puede preguntar
+   * por el catalogo. Vive aca porque el hecho fallido es un movimiento, y quien atrapa
+   * `MovementError` no necesita conocer una clase mas.
+   */
+  static unknownArticle(message = 'the movement article does not exist'): MovementError {
+    return new MovementError(message, 'UnknownMovementArticleError');
+  }
 }
