@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  ArticleError,
   ArticleId,
+  ArticleIdError,
   Movement,
   MovementError,
   MovementId,
@@ -106,7 +106,7 @@ test('a movement rejects invalid identities', () => {
   );
   assert.throws(
     () => new Movement({ ...entering, articleId: '' }),
-    (error) => error instanceof ArticleError && error.name === 'InvalidArticleIdError',
+    (error) => error instanceof ArticleIdError && error.name === 'InvalidArticleIdError',
   );
   assert.throws(
     () => new Movement({ ...entering, destinationWarehouseId: '  ' }),

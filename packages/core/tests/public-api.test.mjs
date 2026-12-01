@@ -5,19 +5,18 @@ import * as inventory from '../dist/index.js';
 
 test('the package exposes exactly the intended public surface', () => {
   assert.deepEqual(Object.keys(inventory).sort(), [
-    'Article',
-    'ArticleError',
+    'ApplicationError',
     'ArticleId',
+    'ArticleIdError',
     'DomainError',
     'Movement',
     'MovementError',
     'MovementId',
+    'PaginationError',
     'Quantity',
     'QuantityError',
-    'Sku',
     'Stock',
     'StockError',
-    'UnitOfMeasure',
     'Warehouse',
     'WarehouseError',
     'WarehouseId',
