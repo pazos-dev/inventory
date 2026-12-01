@@ -12,6 +12,7 @@ test('the package exposes exactly the intended public surface', () => {
     'Movement',
     'MovementError',
     'MovementId',
+    'MovementUseCases',
     'PaginationError',
     'Quantity',
     'QuantityError',
