@@ -255,16 +255,24 @@ test('recording the same movement twice does not apply it twice', async () => {
   assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
 });
 
-test('a replay is decided inside the transaction, after the catalog check', async () => {
+test('a replay is answered without asking the catalog', async () => {
   const d = deps();
   await register(d, enteringDto);
 
-  await assert.rejects(
-    register({ ...d, articles: createCatalog([]) }, enteringDto),
-    (error) =>
-      error instanceof MovementError && error.name === 'UnknownMovementArticleError',
+  const second = await register(
+    {
+      ...d,
+      articles: {
+        exists: async () => {
+          throw new Error('a replay must not ask the catalog');
+        },
+      },
+    },
+    enteringDto,
   );
 
+  assert.equal(second.status, 'alreadyRecorded');
+  assert.equal(second.movement.id.value, 'MOV-1');
   assert.equal(d.movements.size(), 1);
   assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
 });
