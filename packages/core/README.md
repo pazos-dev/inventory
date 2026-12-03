@@ -135,8 +135,8 @@ por caso de uso, porque cada operación necesita una sola.
 | Paso de `register` | Qué hace |
 | --- | --- |
 | 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
-| 2 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado, no toca ninguna existencia y no pregunta al catálogo: el historial vale aunque el artículo ya no esté en el catálogo. |
-| 3 | `articles.exists`: si el artículo no existe falla con `UnknownMovementArticleError`, antes de leer o escribir una existencia. Si existe, lee **una sola vez** las existencias de los almacenes de `movement.effects`, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` para el par que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
+| 2 | `articles.exists`, **fuera** de la transacción: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
+| 3 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de los almacenes de `movement.effects`, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` para el par que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
 
 Un traslado mueve de un almacén al otro; una entrada crea la existencia si no existía; una salida
 sobre cero falla con `InsufficientStockError` sin necesidad de una regla aparte. Si algo falla adentro

@@ -18,15 +18,15 @@ export class MovementCommands {
   ): Promise<MovementRegistration> {
     const movement = new Movement(dto);
 
+    // Afuera de la transaccion: el catalogo es otro proyecto, y una caida suya no puede retener el lock del insert.
+    if (!(await deps.articles.exists(movement.articleId))) {
+      throw MovementError.unknownArticle();
+    }
+
     return deps.unitOfWork.run<MovementRegistration>(async () => {
       const insertion = await deps.movements.insert(movement);
       if (insertion.status === 'alreadyRecorded') {
         return { status: 'alreadyRecorded', movement: insertion.movement };
-      }
-
-      // Despues del `insert`: un reintento no depende de que el catalogo siga conociendo el articulo.
-      if (!(await deps.articles.exists(movement.articleId))) {
-        throw MovementError.unknownArticle();
       }
 
       const current = new Map(
