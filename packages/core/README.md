@@ -13,7 +13,7 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | Entidad | Estado | Reglas |
 | --- | --- | --- |
 | `Warehouse` | Implementada | Identidad y nombre obligatorios. El nombre se recorta y conserva su grafía; no se exige unicidad. Igualdad por identidad. |
-| `Movement` | Implementada | Identidad propia, artículo, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. |
+| `Movement` | Implementada | Identidad propia, artículo, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. |
 | `Stock` | Implementada | Identidad = par artículo + almacén; la cantidad no la define. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
@@ -113,37 +113,98 @@ Un caso de uso orquesta: valida construyendo la entidad, resuelve lo que el domi
 —preguntar al catálogo, abrir una transacción, pedir una página— y escribe por los puertos. Nunca
 repite una regla del agregado.
 
-Hoy hay un solo caso de uso: `MovementUseCases.register`. Registra un movimiento y aplica su efecto
-sobre las existencias que toca. Es el único lugar del core donde el hecho del historial y la
-existencia que lo refleja se escriben juntos, y por eso el único que necesita una transacción.
+Hoy hay dos conceptos con casos de uso, ambos partidos por intención. `MovementCommands.register`
+registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
+donde el hecho del historial y la existencia que lo refleja se escriben juntos, y por eso el único
+que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
+borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
 
 | Puerto | Contrato |
 | --- | --- |
 | `ArticleCatalog` | `exists(articleId)`. Único punto por donde el core pregunta por el artículo: el catálogo es otro proyecto, así que solo pregunta si existe. |
-| `MovementRepository` | `findById(id)` y `save(movement)`. El historial se escribe una vez. |
-| `StockRepository` | `find(articleId, warehouseId)` y `save(stock)`. La identidad es el par. |
+| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial. |
+| `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
+| `StockRepository` | `findMany(articleId, warehouseIds)` y `saveMany(stocks)`. La identidad es el par y el lote es el de los almacenes que toca un movimiento: la lectura devuelve solo las existencias que ya están. |
+| `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
+| `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura: las tres responden si tocaron algo, y `insert` devuelve `idTaken` con el almacén guardado en vez de fallar por identidad repetida. |
 | `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
+
+El movimiento inyecta los cuatro juntos como `MovementDependencies`; el almacén inyecta una estrategia
+por caso de uso, porque cada operación necesita una sola.
 
 | Paso de `register` | Qué hace |
 | --- | --- |
-| 1 | Construye el `Movement` con el DTO. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
-| 2 | `findById` fuera de la transacción: si el movimiento ya está registrado devuelve `{ status: 'alreadyRecorded', movement }` sin abrir transacción ni preguntar por el catálogo. Es el camino del reintento. |
-| 3 | `articles.exists`: si el artículo no existe falla con `UnknownMovementArticleError`, antes de leer o escribir una existencia. |
-| 4 | Dentro de `unitOfWork.run`: repite `findById` —la decisión que vale es la de adentro, porque una lectura de afuera puede quedar vieja—, lee (o crea en cero) las existencias de origen y destino, aplica `decrease`/`increase`, las guarda y guarda el movimiento. |
+| 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
+| 2 | `articles.exists`: si el artículo no existe falla con `UnknownMovementArticleError`, antes de leer o escribir una existencia. |
+| 3 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de los almacenes de `movement.effects`, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` para el par que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
 
 Un traslado mueve de un almacén al otro; una entrada crea la existencia si no existía; una salida
 sobre cero falla con `InsufficientStockError` sin necesidad de una regla aparte. Si algo falla adentro
 de `run`, no queda movimiento ni existencia escrita: por eso la transacción es un puerto y no un
 detalle del adaptador.
 
-La repetición está garantizada **dentro** del proceso, mientras la unidad de trabajo serialice sus
-trabajos. Entre procesos no alcanza con leer primero: el adaptador necesita un índice único sobre el
-id del movimiento y traducir el conflicto, porque dos transacciones concurrentes pueden pasar el
-chequeo a la vez. La garantía entre procesos es del adaptador, no de esta lectura.
+La repetición no cuesta ninguna lectura previa: `insert` la resuelve adentro de la transacción con el
+índice único del adaptador y devuelve el movimiento guardado. La unidad de trabajo sigue haciendo
+falta por otra razón: la existencia se lee, se calcula y se escribe, y esa secuencia tiene que ser
+atómica frente a otro movimiento que toque el mismo par. Para eso el adaptador necesita bloqueo de
+fila o aislamiento serializable; el core no lo puede garantizar con una lectura.
 
-Queda además el contrato de los listados que van a usar `Warehouse` y `Stock`: `Page`, `PageQuery`,
-`PaginationError` y el techo de página (`PaginationRules.MAX_LIMIT = 100`). Sin ese techo, un listado
-puede pedir la tabla entera y el adaptador no tiene con qué negarse.
+### Movimientos: comandos y consultas
+
+El DTO de un movimiento no dice qué se quiere hacer: **el motor lo deduce de los parámetros**. Solo
+destino es `inbound`, solo origen es `outbound`, los dos es `transfer`, y ninguno es inválido. El
+llamador describe el hecho —artículo, almacenes, cantidad, fecha— y no puede mentir sobre la
+intención.
+
+`Movement.effects` es esa deducción hecha dato: la lista de almacenes con su dirección, primero lo que
+sale y después lo que entra. El caso de uso la recorre y no conoce ninguna clase, así que un tipo nuevo
+—una merma, un ajuste— aparece en el dominio y el comando no se toca. Por eso no hay un handler por
+`kind`: `kind` es la etiqueta para leer y listar, no el que conduce el efecto.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`insert`), 1 (`findMany`) y 1 (`saveMany`), todo dentro de la transacción | `{ status: 'recorded', movement, stocks }` o `{ status: 'alreadyRecorded', movement }` con el guardado. |
+| `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
+| `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
+
+Queda además el contrato de los listados: `Page`, `PageQuery`, `PaginationError` y el techo de página
+(`PaginationRules.MAX_LIMIT = 100`). Sin ese techo, un listado puede pedir la tabla entera y el
+adaptador no tiene con qué negarse. Los listados de almacén y de movimientos ya lo usan; el de `Stock`
+todavía no.
+
+### Comandos y consultas del almacén
+
+El almacén es el concepto sobre el que se apoyan los demás: sin almacén no hay existencia que
+proyectar. Sus casos de uso están separados por intención, no por comodidad: `WarehouseCommands`
+cambia estado y `WarehouseQueries` solo lee. La separación llega hasta el puerto —`WarehouseWriter`
+y `WarehouseReader`—, así que una consulta no puede escribir ni por accidente y cada caso de uso
+recibe únicamente la estrategia que necesita.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `WarehouseCommands.create` | `(writer, dto)` | 1 (`insert`) | `{ status: 'created', warehouse }` o `{ status: 'idTaken', warehouse }` con el que ya estaba guardado. No pisa nada: la identidad la elige quien llama, así que repetir el alta no es un hecho nuevo. |
+| `WarehouseCommands.update` | `(writer, dto)` | 1 (`update`) | El almacén actualizado o `null` si no existe. La identidad no cambia: se reconstruye la entidad con el nombre nuevo. |
+| `WarehouseCommands.remove` | `(writer, id)` | 1 (`delete`) | `true` si existía. |
+| `WarehouseQueries.get` | `(reader, id)` | 1 (`findById`) | El almacén o `null`. La ausencia es una respuesta; una identidad inválida falla como error de dominio. |
+| `WarehouseQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Warehouse>`: normaliza `limit`/`offset` con `PaginationRules`, pide `limit + 1` y recorta. |
+
+**Una petición por operación.** El caso de uso no pregunta «¿existe?» antes de escribir: le pide al
+adaptador que lo haga y que responda. `insert` devuelve `idTaken` con el almacén guardado, `update` y
+`delete` devuelven si tocaron algo. Menos viajes y, sobre todo, sin ventana entre la lectura y la
+escritura, donde otro proceso podía ganar. La garantía entre procesos concurrentes sigue siendo del
+adaptador: índice único para el alta, condición sobre la identidad para el resto.
+
+**Validación sin repetir.** El nombre lo valida `WarehouseRules` y la identidad `WarehouseId`, al
+construir la entidad; ningún caso de uso repite esa comprobación ni la delega al adaptador.
+
+**Estrategia inyectada.** `WarehouseWriter` y `WarehouseReader` son las estrategias: el core solo
+conoce la interfaz y cambiar de motor es cambiar la implementación, no la operación. Se inyectan como
+parámetro porque el repo no usa contenedor de dependencias; hoy la única implementación es el doble en
+memoria de las pruebas y el adaptador persistente sigue pendiente.
+
+El nombre **no** se exige único: no hay regla de dominio que lo pida y el caso de uso no inventa una.
+Si el negocio decide que dos almacenes no pueden llamarse igual, primero aparece el error en el
+catálogo del dominio y después el chequeo —que necesita el repositorio— en el caso de uso.
 
 ### Fuera de esta capa (por ahora)
 
@@ -151,7 +212,7 @@ puede pedir la tabla entera y el adaptador no tiene con qué negarse.
   referencia ya creada y no opina sobre su código ni sobre su nombre.
 - **Paginación por cursor**: los listados usan `limit`/`offset`. Si el volumen lo pide, el puerto
   cambia de contrato, no el caso de uso.
-- **Aplicar movimientos sobre la existencia**: ya está en `MovementUseCases.register`.
+- **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
 - **Reconstruir la existencia desde el historial**: hoy la existencia se escribe al aplicar cada
   movimiento; recalcularla desde cero (auditoría, recuperación) es otra operación y no existe.
 
@@ -173,7 +234,7 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 | `src/domain/<entidad>/` | Una carpeta por entidad: `dto.ts`, `rules.ts` (`XRules` estática), `errors.ts` (`XError` estática), `value-objects/`, la entidad y su `index.ts` |
 | `src/application/shared/errors/` | `ApplicationError`, raíz de los errores de los casos de uso |
 | `src/application/shared/pagination/` | `Page`, `PageQuery`, `PaginationRules` y `PaginationError`: contrato y techo de los listados |
-| `src/application/<entidad>/` | Una carpeta por agregado, cuando tenga casos de uso: `ports.ts` (`XRepository`), `use-cases.ts` (`XUseCases` estática) y su `index.ts` |
+| `src/application/<entidad>/` | Una carpeta por agregado, cuando tenga casos de uso: `ports.ts` (puertos y estrategias), `commands.ts` (`XCommands`) y `queries.ts` (`XQueries`), más `index.ts` |
 | `src/index.ts` | Superficie pública del paquete |
 | `tests/domain/` | Pruebas de las reglas de cada entidad |
 | `tests/application/` | Pruebas de la capa de aplicación: paginación y casos de uso |
@@ -184,7 +245,7 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 - **Reconstruir la existencia desde el historial**: aplicar movimientos ya funciona, pero recalcular
   una existencia desde cero (auditoría o recuperación tras una inconsistencia) todavía no.
-- Casos de uso y puertos de `Warehouse` y `Stock`: alta de almacén, consulta de existencia y listados.
+- Casos de uso y puertos de `Stock`: consulta de existencia y listados.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice
   único sobre el id del movimiento y la traducción del conflicto son del adaptador.
 - Actualización perdida entre movimientos distintos sobre la misma existencia: `Stock` no lleva

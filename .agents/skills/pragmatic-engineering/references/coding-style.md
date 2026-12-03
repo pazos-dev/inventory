@@ -18,5 +18,7 @@
   compiler. `noUncheckedIndexedAccess` means an index access may be `undefined`: narrow it.
 - Prefer guard clauses and early returns over nesting.
 - Comments explain why, the constraint, or the business reason; the existing sources do this in
-  Spanish without accents. Do not narrate what the code already says.
+  Spanish without accents. Do not narrate what the code already says. One line where a decision
+  would otherwise look arbitrary; no per-method JSDoc, no `@param`/`@returns`, no paragraph unless
+  a real trade-off is being recorded.
 - No `console.*` and no environment reads in `src`.
