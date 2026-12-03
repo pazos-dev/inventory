@@ -2,7 +2,7 @@ import { ArticleId } from '../shared/index.js';
 import type { Quantity } from '../shared/value-objects/quantity.js';
 import type { WarehouseId } from '../warehouse/index.js';
 import type { CreateMovementDto } from './dto.js';
-import { MovementRules, type MovementKind } from './rules.js';
+import { MovementRules, type MovementKind, type StockEffect } from './rules.js';
 import { MovementId } from './value-objects/movement-id.js';
 
 /**
@@ -22,6 +22,7 @@ export class Movement {
   readonly origin: WarehouseId | null;
   readonly destination: WarehouseId | null;
   readonly kind: MovementKind;
+  readonly effects: readonly StockEffect[];
   readonly quantity: Quantity;
   readonly occurredAt: Date;
 
@@ -32,7 +33,8 @@ export class Movement {
     this.destination = MovementRules.warehouseOrNull(dto.destinationWarehouseId);
     this.quantity = MovementRules.quantity(dto.quantity);
     this.occurredAt = MovementRules.occurredAt(dto.occurredAt);
-    this.kind = MovementRules.kind(this.origin, this.destination);
+    this.effects = MovementRules.effects(this.origin, this.destination);
+    this.kind = MovementRules.kind(this.effects);
     Object.freeze(this);
   }
 

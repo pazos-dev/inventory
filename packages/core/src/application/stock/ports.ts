@@ -8,8 +8,13 @@ import type { WarehouseId } from '../../domain/warehouse/index.js';
  * La identidad de una existencia es el par articulo + almacen, asi que la lectura se pide por ese
  * par. No hay alta explicita: un movimiento que entra a un almacen sin registro previo crea la
  * existencia, porque la existencia es la proyeccion del historial.
+ *
+ * Lectura y escritura van en lote: un movimiento toca varios almacenes y cada viaje de mas es una
+ * ventana de concurrencia dentro de la misma transaccion.
  */
 export interface StockRepository {
-  find(articleId: ArticleId, warehouseId: WarehouseId): Promise<Stock | null>;
-  save(stock: Stock): Promise<void>;
+  /** Solo las existencias que ya estan: la que falta no existe todavia, no es un error. */
+  findMany(articleId: ArticleId, warehouseIds: readonly WarehouseId[]): Promise<readonly Stock[]>;
+
+  saveMany(stocks: readonly Stock[]): Promise<void>;
 }

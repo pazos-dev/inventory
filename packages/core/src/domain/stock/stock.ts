@@ -27,6 +27,11 @@ export class Stock {
     Object.freeze(this);
   }
 
+  /** Primer ingreso a un almacen: la existencia existe con cero unidades y la crea el constructor. */
+  static zero(articleId: ArticleId, warehouseId: WarehouseId): Stock {
+    return new Stock({ articleId: articleId.value, warehouseId: warehouseId.value, quantity: 0 });
+  }
+
   get isEmpty(): boolean {
     return this.quantity.isZero;
   }

@@ -57,6 +57,26 @@ test('decreasing a stock takes only the quantity and can reach zero', () => {
   assert.equal(stock.decrease(new Quantity(10)).isEmpty, true);
 });
 
+test('a zero stock is born at zero with the identity of its arguments', () => {
+  const stock = Stock.zero(new ArticleId(' ART-1 '), new WarehouseId(' WH-2 '));
+
+  assert.ok(stock instanceof Stock);
+  assert.equal(stock.articleId.value, 'ART-1');
+  assert.equal(stock.warehouseId.value, 'WH-2');
+  assert.equal(stock.quantity.value, 0);
+  assert.equal(stock.isEmpty, true);
+  assert.ok(Object.isFrozen(stock));
+  assert.equal(stock.equals(new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', quantity: 0 })), true);
+});
+
+test('a zero stock grows and shrinks like any other stock', () => {
+  const stock = Stock.zero(new ArticleId('ART-1'), new WarehouseId('WH-2'));
+
+  assert.equal(stock.increase(new Quantity(7)).quantity.value, 7);
+  assert.equal(stock.decrease(new Quantity(0)).isEmpty, true);
+  assert.equal(stock.quantity.value, 0);
+});
+
 test('a stock rejects an invalid article identity', () => {
   assert.throws(
     () => new Stock({ ...dto, articleId: '  ' }),

@@ -3,8 +3,9 @@ import test from 'node:test';
 
 import {
   Movement,
+  MovementCommands,
   MovementError,
-  MovementUseCases,
+  MovementQueries,
   Stock,
   StockError,
 } from '../../dist/index.js';
@@ -29,11 +30,9 @@ function createCatalog(known = ['ART-1']) {
 }
 
 /**
- * Dobles de las existencias y del historial, mas la unidad de trabajo que las contiene.
- *
- * Los `save` fallan si se los llama fuera de `run`: la unica forma de escribir es adentro de la
- * transaccion, y un caso de uso que escriba afuera rompe el test. La unidad de trabajo falsa
- * restaura el estado previo si el trabajo falla, como la transaccion del adaptador.
+ * Doble de las existencias y del historial, mas la unidad de trabajo que las contiene. Las escrituras
+ * y el `insert` fallan fuera de `run`, y la unidad de trabajo restaura el estado previo si el trabajo
+ * falla, como la transaccion del adaptador.
  */
 function createLedger(initial = []) {
   const key = (articleId, warehouseId) => `${articleId}|${warehouseId}`;
@@ -42,16 +41,29 @@ function createLedger(initial = []) {
     initial.map((stock) => [key(stock.articleId.value, stock.warehouseId.value), stock]),
   );
   let movements = new Map();
+  let calls = { insert: 0, findById: 0 };
+  let stockCalls = { findMany: 0, saveMany: 0 };
+  let asked = null;
 
   const stockStore = {
-    find: async (articleId, warehouseId) =>
-      stocks.get(key(articleId.value, warehouseId.value)) ?? null,
-    save: async (stock) => {
+    findMany: async (articleId, warehouseIds) => {
+      assert.ok(transaction.depth > 0, 'a stock is only read inside the unit of work');
+      stockCalls.findMany += 1;
+      return warehouseIds.flatMap((warehouseId) => {
+        const found = stocks.get(key(articleId.value, warehouseId.value));
+        return found === undefined ? [] : [found];
+      });
+    },
+    saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
-      stocks.set(key(stock.articleId.value, stock.warehouseId.value), stock);
+      stockCalls.saveMany += 1;
+      for (const stock of batch) {
+        stocks.set(key(stock.articleId.value, stock.warehouseId.value), stock);
+      }
     },
     get: (articleId, warehouseId) => stocks.get(key(articleId, warehouseId)) ?? null,
     size: () => stocks.size,
+    calls: () => stockCalls,
     snapshot: () => new Map(stocks),
     restore: (snapshot) => {
       stocks = new Map(snapshot);
@@ -59,10 +71,23 @@ function createLedger(initial = []) {
   };
 
   const movementStore = {
-    findById: async (id) => movements.get(id.value) ?? null,
-    save: async (movement) => {
+    insert: async (movement) => {
       assert.ok(transaction.depth > 0, 'a movement is only written inside the unit of work');
+      calls.insert += 1;
+      const existing = movements.get(movement.id.value);
+      if (existing !== undefined) {
+        return { status: 'alreadyRecorded', movement: existing };
+      }
       movements.set(movement.id.value, movement);
+      return { status: 'inserted' };
+    },
+    findById: async (id) => {
+      calls.findById += 1;
+      return movements.get(id.value) ?? null;
+    },
+    list: async (query) => {
+      asked = query;
+      return [...movements.values()].slice(query.offset, query.offset + query.limit);
     },
     get: (id) => movements.get(id),
     size: () => movements.size,
@@ -70,6 +95,8 @@ function createLedger(initial = []) {
     restore: (snapshot) => {
       movements = new Map(snapshot);
     },
+    calls: () => calls,
+    asked: () => asked,
   };
 
   const unitOfWork = {
@@ -97,7 +124,15 @@ function deps(initialStocks = [], knownArticles = ['ART-1']) {
 }
 
 function register(d, dto) {
-  return MovementUseCases.register(d.movements, d.stocks, d.articles, d.unitOfWork, dto);
+  return MovementCommands.register(
+    {
+      movements: d.movements,
+      stocks: d.stocks,
+      articles: d.articles,
+      unitOfWork: d.unitOfWork,
+    },
+    dto,
+  );
 }
 
 test('an inbound movement creates the stock at zero and increases it', async () => {
@@ -114,9 +149,7 @@ test('an inbound movement creates the stock at zero and increases it', async () 
 });
 
 test('an outbound movement decreases the stock of its warehouse', async () => {
-  const d = deps([
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
-  ]);
+  const d = deps([new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })]);
 
   const result = await register(d, {
     ...enteringDto,
@@ -148,6 +181,22 @@ test('a transfer moves the quantity from the origin to the destination', async (
   assert.equal(result.stocks.length, 2);
   assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 6);
   assert.equal(d.stocks.get('ART-1', 'WH-2').quantity.value, 7);
+});
+
+test('a transfer reads the stocks once and writes them once', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', quantity: 3 }),
+  ]);
+
+  await register(d, {
+    ...enteringDto,
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: 'WH-2',
+    quantity: 4,
+  });
+
+  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
 });
 
 test('a movement without enough stock is rejected and stores nothing', async () => {
@@ -185,6 +234,14 @@ test('a movement of an unknown article is rejected before touching the stock', a
   assert.equal(d.stocks.size(), 0);
 });
 
+test('registering a movement writes it once and never reads the history', async () => {
+  const d = deps();
+
+  await register(d, enteringDto);
+
+  assert.deepEqual(d.movements.calls(), { insert: 1, findById: 0 });
+});
+
 test('recording the same movement twice does not apply it twice', async () => {
   const d = deps();
 
@@ -194,6 +251,20 @@ test('recording the same movement twice does not apply it twice', async () => {
   assert.equal(first.status, 'recorded');
   assert.equal(second.status, 'alreadyRecorded');
   assert.equal(second.movement.id.value, 'MOV-1');
+  assert.equal(d.movements.size(), 1);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
+});
+
+test('a replay is decided inside the transaction, after the catalog check', async () => {
+  const d = deps();
+  await register(d, enteringDto);
+
+  await assert.rejects(
+    register({ ...d, articles: createCatalog([]) }, enteringDto),
+    (error) =>
+      error instanceof MovementError && error.name === 'UnknownMovementArticleError',
+  );
+
   assert.equal(d.movements.size(), 1);
   assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
 });
@@ -235,7 +306,7 @@ test('a movement that fails while saving restores the stocks it already touched'
     ...d,
     movements: {
       ...d.movements,
-      save: async () => {
+      insert: async () => {
         throw new Error('the history refused the movement');
       },
     },
@@ -273,4 +344,40 @@ test('an invalid movement dto is rejected before any port is asked', async () =>
 
   assert.equal(d.movements.size(), 0);
   assert.equal(d.stocks.size(), 0);
+});
+
+test('reading a movement returns it, and an unknown id returns null', async () => {
+  const d = deps();
+  await register(d, enteringDto);
+
+  const found = await MovementQueries.get(d.movements, 'MOV-1');
+  const missing = await MovementQueries.get(d.movements, 'MOV-9');
+
+  assert.ok(found instanceof Movement);
+  assert.equal(found.kind, 'inbound');
+  assert.equal(missing, null);
+});
+
+test('listing movements returns a page and reports whether more remain', async () => {
+  const d = deps();
+  await register(d, enteringDto);
+  await register(d, { ...enteringDto, id: 'MOV-2' });
+  await register(d, { ...enteringDto, id: 'MOV-3' });
+
+  const first = await MovementQueries.list(d.movements, { limit: 2, offset: 0 });
+
+  assert.deepEqual(
+    first.items.map((movement) => movement.id.value),
+    ['MOV-1', 'MOV-2'],
+  );
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(d.movements.asked(), { limit: 3, offset: 0 });
+
+  const second = await MovementQueries.list(d.movements, { limit: 2, offset: 2 });
+
+  assert.deepEqual(
+    second.items.map((movement) => movement.id.value),
+    ['MOV-3'],
+  );
+  assert.equal(second.hasMore, false);
 });

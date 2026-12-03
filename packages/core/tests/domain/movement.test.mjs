@@ -52,6 +52,45 @@ test('the kind is deduced from the warehouses, not declared', () => {
   );
 });
 
+test('an inbound movement affects only the destination, as an increase', () => {
+  const { effects } = new Movement(entering);
+
+  assert.equal(effects.length, 1);
+  assert.ok(effects[0].warehouseId instanceof WarehouseId);
+  assert.equal(effects[0].warehouseId.value, 'WH-2');
+  assert.equal(effects[0].direction, 'in');
+  assert.ok(Object.isFrozen(effects));
+});
+
+test('an outbound movement affects only the origin, as a decrease', () => {
+  const { effects } = new Movement({
+    ...entering,
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+  });
+
+  assert.deepEqual(
+    effects.map((effect) => [effect.warehouseId.value, effect.direction]),
+    [['WH-1', 'out']],
+  );
+});
+
+test('a transfer leaves the origin before entering the destination', () => {
+  const { effects } = new Movement({
+    ...entering,
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: 'WH-2',
+  });
+
+  assert.deepEqual(
+    effects.map((effect) => [effect.warehouseId.value, effect.direction]),
+    [
+      ['WH-1', 'out'],
+      ['WH-2', 'in'],
+    ],
+  );
+});
+
 test('an explicit kind sent in the dto is ignored', () => {
   const movement = new Movement({ ...entering, kind: 'outbound' });
 

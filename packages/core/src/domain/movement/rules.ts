@@ -1,6 +1,7 @@
 import { Quantity } from '../shared/value-objects/quantity.js';
 import { DateRules } from '../shared/rules/date.js';
 import { NumberRules } from '../shared/rules/number.js';
+import { Stock } from '../stock/index.js';
 import { WarehouseId } from '../warehouse/index.js';
 import { MovementError } from './errors.js';
 
@@ -38,25 +39,55 @@ export class MovementRules {
     return value;
   }
 
-  static kind(origin: WarehouseId | null, destination: WarehouseId | null): MovementKind {
-    if (origin !== null && destination !== null) {
-      if (origin.equals(destination)) {
-        throw MovementError.selfTransfer();
-      }
+  static kind(effects: readonly StockEffect[]): MovementKind {
+    const [first, second] = effects;
 
+    if (first === undefined) {
+      throw MovementError.missingWarehouse();
+    }
+
+    if (second !== undefined) {
       return 'transfer';
     }
 
-    if (destination !== null) {
-      return 'inbound';
+    return first.direction === 'in' ? 'inbound' : 'outbound';
+  }
+
+  /** El efecto sobre la existencia: el sentido lo dice el efecto, no quien lo aplica. */
+  static applyTo(effect: StockEffect, stock: Stock, quantity: Quantity): Stock {
+    return effect.direction === 'in' ? stock.increase(quantity) : stock.decrease(quantity);
+  }
+
+  /**
+   * El efecto, en orden: primero lo que sale, despues lo que entra. De aca se clasifica la clase.
+   */
+  static effects(
+    origin: WarehouseId | null,
+    destination: WarehouseId | null,
+  ): readonly StockEffect[] {
+    if (origin === null && destination === null) {
+      throw MovementError.missingWarehouse();
     }
 
+    if (origin !== null && destination !== null && origin.equals(destination)) {
+      throw MovementError.selfTransfer();
+    }
+
+    const effects: StockEffect[] = [];
     if (origin !== null) {
-      return 'outbound';
+      effects.push({ warehouseId: origin, direction: 'out' });
+    }
+    if (destination !== null) {
+      effects.push({ warehouseId: destination, direction: 'in' });
     }
 
-    throw MovementError.missingWarehouse();
+    return Object.freeze(effects);
   }
 }
 
 export type MovementKind = (typeof MovementRules.KINDS)[number];
+
+export interface StockEffect {
+  readonly warehouseId: WarehouseId;
+  readonly direction: 'in' | 'out';
+}
