@@ -75,10 +75,10 @@ export class MovementRules {
 
     const effects: StockEffect[] = [];
     if (origin !== null) {
-      effects.push({ warehouseId: origin, direction: 'out' });
+      effects.push(Object.freeze({ warehouseId: origin, direction: 'out' } as const));
     }
     if (destination !== null) {
-      effects.push({ warehouseId: destination, direction: 'in' });
+      effects.push(Object.freeze({ warehouseId: destination, direction: 'in' } as const));
     }
 
     return Object.freeze(effects);

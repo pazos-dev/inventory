@@ -62,6 +62,15 @@ test('an inbound movement affects only the destination, as an increase', () => {
   assert.ok(Object.isFrozen(effects));
 });
 
+test('an effect cannot be changed once the movement is built', () => {
+  const { effects } = new Movement(entering);
+
+  assert.ok(Object.isFrozen(effects[0]));
+  assert.throws(() => {
+    effects[0].direction = 'out';
+  }, TypeError);
+});
+
 test('an outbound movement affects only the origin, as a decrease', () => {
   const { effects } = new Movement({
     ...entering,

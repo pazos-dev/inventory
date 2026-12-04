@@ -34,6 +34,15 @@ export function warehouseWriterContract({ createWriter }: WarehouseWriterContrac
     equal(insertion.warehouse.name, stored.name);
   });
 
+  test('warehouse writer answers true for an existing warehouse even when the data matches', async () => {
+    const writer = await createWriter();
+    await writer.insert(sampleWarehouse('WH-1', 'Centro'));
+
+    const answer = await writer.update(sampleWarehouse('WH-1', 'Centro'));
+
+    equal(answer, true);
+  });
+
   test('warehouse writer updates an existing warehouse and answers false for an unknown one', async () => {
     const writer = await createWriter();
     await writer.insert(sampleWarehouse('WH-1', 'Centro'));

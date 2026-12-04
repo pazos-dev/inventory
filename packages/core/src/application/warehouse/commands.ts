@@ -30,6 +30,7 @@ export class WarehouseCommands {
   ): Promise<Warehouse | null> {
     const warehouse = new Warehouse(dto);
 
+    // El booleano dice si el almacen existia, no si cambio algo: repetir los mismos datos lo devuelve.
     return (await writer.update(warehouse)) ? warehouse : null;
   }
 

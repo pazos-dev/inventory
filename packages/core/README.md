@@ -126,7 +126,7 @@ borrado, la consulta y el listado del almacén, el concepto sobre el que se apoy
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockRepository` | `findMany(articleId, warehouseIds)` y `saveMany(stocks)`. La identidad es el par y el lote es el de los almacenes que toca un movimiento: la lectura devuelve solo las existencias que ya están. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
-| `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura: las tres responden si tocaron algo, y `insert` devuelve `idTaken` con el almacén guardado en vez de fallar por identidad repetida. |
+| `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
 | `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
 
 El movimiento inyecta los cuatro juntos como `MovementDependencies`; el almacén inyecta una estrategia

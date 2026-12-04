@@ -14,7 +14,11 @@ export type WarehouseInsertion =
   | { readonly status: 'inserted' }
   | { readonly status: 'idTaken'; readonly warehouse: Warehouse };
 
-/** Escritura: las tres responden si tocaron algo, sin lectura previa. */
+/**
+ * Escritura sin lectura previa. `update` responde si el almacen existia, no si cambio algo: un
+ * reintento con los mismos datos sigue siendo una escritura y no puede reportarse como ausencia.
+ * `delete` responde si borro algo.
+ */
 export interface WarehouseWriter {
   insert(warehouse: Warehouse): Promise<WarehouseInsertion>;
   update(warehouse: Warehouse): Promise<boolean>;
