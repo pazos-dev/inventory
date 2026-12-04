@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  movementReaderContract,
+  movementWriterContract,
+  stockRepositoryContract,
+  unitOfWorkContract,
+  warehouseReaderContract,
+  warehouseWriterContract,
+} from '../../dist/contracts/index.js';
+import { Movement, Warehouse } from '../../dist/index.js';
+
+// Dobles en memoria: existen solo para ejecutar las suites de contrato una vez. Un adaptador real
+// corre las mismas suites contra su motor.
+
+const occurredAt = new Date('2026-01-15T10:00:00.000Z');
+
+const movementSeed = ['MOV-1', 'MOV-2', 'MOV-3'].map(
+  (id, index) =>
+    new Movement({
+      id,
+      articleId: 'ART-1',
+      originWarehouseId: null,
+      destinationWarehouseId: 'WH-1',
+      quantity: index + 1,
+      occurredAt,
+    }),
+);
+
+const warehouseSeed = ['WH-1', 'WH-2', 'WH-3'].map(
+  (id) => new Warehouse({ id, name: `Almacen ${id}` }),
+);
+
+function stockKey(articleId, warehouseId) {
+  return `${articleId}|${warehouseId}`;
+}
+
+function createMovementWriter() {
+  const movements = new Map();
+
+  return {
+    insert: async (movement) => {
+      const stored = movements.get(movement.id.value);
+      if (stored !== undefined) {
+        return { status: 'alreadyRecorded', movement: stored };
+      }
+
+      movements.set(movement.id.value, movement);
+      return { status: 'inserted' };
+    },
+  };
+}
+
+function createMovementReader(seed) {
+  const ordered = [...seed];
+  const movements = new Map(ordered.map((movement) => [movement.id.value, movement]));
+
+  return {
+    findById: async (id) => movements.get(id.value) ?? null,
+    list: async (query) => ordered.slice(query.offset, query.offset + query.limit),
+  };
+}
+
+function createStockRepository(initial = []) {
+  const stocks = new Map(
+    initial.map((stock) => [stockKey(stock.articleId.value, stock.warehouseId.value), stock]),
+  );
+  const write = async (batch) => {
+    for (const stock of batch) {
+      stocks.set(stockKey(stock.articleId.value, stock.warehouseId.value), stock);
+    }
+  };
+
+  return {
+    findMany: async (articleId, warehouseIds) =>
+      warehouseIds.flatMap((warehouseId) => {
+        const found = stocks.get(stockKey(articleId.value, warehouseId.value));
+        return found === undefined ? [] : [found];
+      }),
+    saveMany: write,
+    seedMovement: write,
+  };
+}
+
+function createWarehouseWriter() {
+  const warehouses = new Map();
+
+  return {
+    insert: async (warehouse) => {
+      const stored = warehouses.get(warehouse.id.value);
+      if (stored !== undefined) {
+        return { status: 'idTaken', warehouse: stored };
+      }
+
+      warehouses.set(warehouse.id.value, warehouse);
+      return { status: 'inserted' };
+    },
+    update: async (warehouse) => {
+      if (!warehouses.has(warehouse.id.value)) return false;
+
+      warehouses.set(warehouse.id.value, warehouse);
+      return true;
+    },
+    delete: async (id) => warehouses.delete(id.value),
+  };
+}
+
+function createWarehouseReader(seed) {
+  const ordered = [...seed];
+  const warehouses = new Map(ordered.map((warehouse) => [warehouse.id.value, warehouse]));
+
+  return {
+    findById: async (id) => warehouses.get(id.value) ?? null,
+    list: async (query) => ordered.slice(query.offset, query.offset + query.limit),
+  };
+}
+
+function createUnitOfWork() {
+  const transaction = { depth: 0 };
+
+  return {
+    run: async (work) => {
+      transaction.depth += 1;
+      try {
+        return await work();
+      } finally {
+        transaction.depth -= 1;
+      }
+    },
+  };
+}
+
+movementWriterContract({ createWriter: createMovementWriter });
+
+movementReaderContract({
+  createReader: () => createMovementReader(movementSeed),
+  seed: movementSeed,
+});
+
+stockRepositoryContract({
+  createRepository: createStockRepository,
+  seedMovement: async (repository, stocks) => {
+    await repository.seedMovement(stocks);
+  },
+});
+
+warehouseWriterContract({ createWriter: createWarehouseWriter });
+
+warehouseReaderContract({
+  createReader: () => createWarehouseReader(warehouseSeed),
+  seed: warehouseSeed,
+});
+
+unitOfWorkContract({ createUnitOfWork });
+
+test('the contracts subpath exposes exactly the six suites', async () => {
+  const contracts = await import('@pazos-dev/inventory-core/contracts');
+
+  assert.deepEqual(Object.keys(contracts).sort(), [
+    'movementReaderContract',
+    'movementWriterContract',
+    'stockRepositoryContract',
+    'unitOfWorkContract',
+    'warehouseReaderContract',
+    'warehouseWriterContract',
+  ]);
+});

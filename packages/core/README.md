@@ -216,6 +216,20 @@ catálogo del dominio y después el chequeo —que necesita el repositorio— en
 - **Reconstruir la existencia desde el historial**: hoy la existencia se escribe al aplicar cada
   movimiento; recalcularla desde cero (auditoría, recuperación) es otra operación y no existe.
 
+## Suites de contrato
+
+Cada puerto de la capa de aplicación tiene su suite en `src/contracts`, publicada por el subcamino
+`./contracts`: la suite registra los casos que el adaptador tiene que cumplir y el adaptador la corre
+contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte porque importa
+`node:test` y no es parte del núcleo embebible. La fábrica tiene que devolver un adaptador nuevo y
+vacío por caso; los lectores reciben además el sembrado, que trae tres elementos.
+
+```ts
+import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';
+
+warehouseWriterContract({ createWriter: () => new PostgresWarehouseWriter(pool) });
+```
+
 ## Comandos
 
 ```bash
