@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   movementReaderContract,
   movementWriterContract,
+  stockReaderContract,
   stockRepositoryContract,
   unitOfWorkContract,
   warehouseReaderContract,
@@ -86,6 +87,12 @@ function createStockRepository(initial = []) {
         );
         return found === undefined ? [] : [found];
       }),
+    findByWarehouse: async (articleId, warehouseId) =>
+      [...stocks.values()].filter(
+        (stock) =>
+          stock.articleId.value === articleId.value &&
+          stock.warehouseId.value === warehouseId.value,
+      ),
     saveMany: write,
     seedMovement: write,
   };
@@ -153,6 +160,13 @@ stockRepositoryContract({
   },
 });
 
+stockReaderContract({
+  createReader: createStockRepository,
+  seedMovement: async (reader, stocks) => {
+    await reader.seedMovement(stocks);
+  },
+});
+
 warehouseWriterContract({ createWriter: createWarehouseWriter });
 
 warehouseReaderContract({
@@ -162,12 +176,13 @@ warehouseReaderContract({
 
 unitOfWorkContract({ createUnitOfWork });
 
-test('the contracts subpath exposes exactly the six suites', async () => {
+test('the contracts subpath exposes exactly the seven suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');
 
   assert.deepEqual(Object.keys(contracts).sort(), [
     'movementReaderContract',
     'movementWriterContract',
+    'stockReaderContract',
     'stockRepositoryContract',
     'unitOfWorkContract',
     'warehouseReaderContract',

@@ -1,0 +1,148 @@
+import { equal, ok } from 'node:assert/strict';
+import test from 'node:test';
+
+import type { StockKey, StockReader, StockRepository } from '../application/stock/index.js';
+import { ArticleId } from '../domain/shared/index.js';
+import { LotId, Stock } from '../domain/stock/index.js';
+import { WarehouseId } from '../domain/warehouse/index.js';
+
+export interface StockReaderContractFactory {
+  readonly createReader: () => StockReader | Promise<StockReader>;
+  /**
+   * Como deja el adaptador un lote ya escrito. Por defecto es el `saveMany` del lector cuando
+   * tambien escribe; el adaptador de solo lectura pasa aca su propio camino.
+   */
+  readonly seedMovement?: (reader: StockReader, stocks: readonly Stock[]) => Promise<void>;
+}
+
+const article = new ArticleId('ART-1');
+const otherArticle = new ArticleId('ART-2');
+const first = new WarehouseId('WH-1');
+const second = new WarehouseId('WH-2');
+const unknown = new WarehouseId('WH-3');
+const lot = new LotId('LOT-1');
+const otherLot = new LotId('LOT-2');
+
+function stock(
+  articleId: ArticleId,
+  warehouseId: WarehouseId,
+  lotId: LotId | null,
+  quantity: number,
+): Stock {
+  return new Stock({
+    articleId: articleId.value,
+    warehouseId: warehouseId.value,
+    lotId: lotId?.value ?? null,
+    quantity,
+  });
+}
+
+function key(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null): StockKey {
+  return { articleId, warehouseId, lotId };
+}
+
+/** Lote y cantidad, sin almacen: los casos de `findByWarehouse` ya fijan el par. */
+function label(saved: Stock): string {
+  return `${saved.lotId?.value ?? 'none'}:${saved.quantity.value}`;
+}
+
+function sortedLabels(stocks: readonly Stock[]): readonly string[] {
+  return stocks.map(label).sort();
+}
+
+export function stockReaderContract({
+  createReader,
+  seedMovement,
+}: StockReaderContractFactory): void {
+  const seed = async (reader: StockReader, stocks: readonly Stock[]): Promise<void> => {
+    if (seedMovement !== undefined) {
+      await seedMovement(reader, stocks);
+      return;
+    }
+
+    // Un lector de solo lectura no siembra solo: sin el gancho no habria caso que correr.
+    const saveMany = (reader as Partial<StockRepository>).saveMany;
+    if (saveMany === undefined) {
+      throw new Error('the stock reader writes nothing: pass seedMovement to seed it');
+    }
+
+    await saveMany.call(reader, stocks);
+  };
+
+  test('stock reader returns every stock of the pair, one per lot, including the one without lot', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, null, 5),
+      stock(article, first, lot, 7),
+      stock(article, first, otherLot, 11),
+    ]);
+
+    const found = await reader.findByWarehouse(article, first);
+
+    equal(found.length, 3);
+    equal(
+      sortedLabels(found).join('|'),
+      ['none:5', `${lot.value}:7`, `${otherLot.value}:11`].sort().join('|'),
+    );
+  });
+
+  test('stock reader keeps other articles and other warehouses out of the pair', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, null, 5),
+      stock(article, first, lot, 7),
+      stock(otherArticle, first, lot, 11),
+      stock(article, second, lot, 13),
+    ]);
+
+    const found = await reader.findByWarehouse(article, first);
+
+    equal(found.length, 2);
+    ok(
+      found.every(
+        (saved) =>
+          saved.articleId.value === article.value && saved.warehouseId.value === first.value,
+      ),
+    );
+  });
+
+  test('stock reader returns an empty list for a pair that has nothing', async () => {
+    const reader = await createReader();
+    await seed(reader, [stock(article, first, null, 5)]);
+
+    const nothing = await reader.findByWarehouse(article, unknown);
+    const emptyArticle = await reader.findByWarehouse(otherArticle, first);
+
+    equal(nothing.length, 0);
+    equal(emptyArticle.length, 0);
+  });
+
+  test('stock reader answers the same sequence twice for the same pair', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, null, 5),
+      stock(article, first, lot, 7),
+      stock(article, first, otherLot, 11),
+      stock(otherArticle, first, lot, 13),
+    ]);
+
+    // Sin ordenar: el puerto no promete orden, solo que la misma consulta se responde igual.
+    const once = (await reader.findByWarehouse(article, first)).map(label).join('|');
+    const twice = (await reader.findByWarehouse(article, first)).map(label).join('|');
+
+    equal(once, twice);
+  });
+
+  test('stock reader returns only the stocks that exist', async () => {
+    const reader = await createReader();
+    await seed(reader, [stock(article, first, null, 5), stock(otherArticle, first, null, 7)]);
+
+    const found = await reader.findMany([key(article, first, null), key(article, second, null)]);
+    const missing = await reader.findMany([key(article, unknown, null)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.warehouseId.value, first.value);
+    equal(found[0]?.quantity.value, 5);
+    equal(missing.length, 0);
+  });
+}

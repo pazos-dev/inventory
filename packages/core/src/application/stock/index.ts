@@ -1,1 +1,2 @@
-export type { StockKey, StockRepository } from './ports.js';
+export type { StockKey, StockReader, StockRepository } from './ports.js';
+export { StockQueries } from './queries.js';

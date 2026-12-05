@@ -137,18 +137,21 @@ Un caso de uso orquesta: valida construyendo la entidad, resuelve lo que el domi
 —preguntar al catálogo, abrir una transacción, pedir una página— y escribe por los puertos. Nunca
 repite una regla del agregado.
 
-Hoy hay dos conceptos con casos de uso, ambos partidos por intención. `MovementCommands.register`
+Hoy hay tres conceptos con casos de uso, todos partidos por intención. `MovementCommands.register`
 registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
 donde el hecho del historial y la existencia que lo refleja se escriben juntos, y por eso el único
 que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
 borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
+`StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
+un movimiento, nunca a mano.
 
 | Puerto | Contrato |
 | --- | --- |
 | `ArticleCatalog` | `exists(articleId)`. Único punto por donde el core pregunta por el artículo: el catálogo es otro proyecto, así que solo pregunta si existe. |
 | `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
-| `StockRepository` | `findMany(keys)` y `saveMany(stocks)`, con `StockKey = articleId + warehouseId + lotId`. La lectura se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y el lote es el de las identidades que toca un movimiento: la lectura devuelve solo las existencias que ya están. |
+| `StockReader` | `findMany(keys)` y `findByWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
+| `StockRepository` | `saveMany(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; quien solo consulta recibe el lector y no puede escribir. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
 | `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
@@ -233,6 +236,26 @@ El nombre **no** se exige único: no hay regla de dominio que lo pida y el caso 
 Si el negocio decide que dos almacenes no pueden llamarse igual, primero aparece el error en el
 catálogo del dominio y después el chequeo —que necesita el repositorio— en el caso de uso.
 
+### Consultas de existencia
+
+`StockQueries` es la lectura de existencias y recibe únicamente un `StockReader`, así que una consulta
+no puede escribir ni por accidente.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `StockQueries.get` | `(reader, { articleId, warehouseId, lotId? })` | 1 (`findMany`) | La existencia de ese lote, o `null` si no existe. |
+| `StockQueries.listByWarehouse` | `(reader, articleId, warehouseId)` | 1 (`findByWarehouse`) | Las existencias del par, una por lote, la que no tiene lote incluida. |
+
+**La ausencia es una respuesta.** Una existencia que todavía no se creó responde `null`, no es un
+error: la existencia es la proyección del historial. Una identidad inválida —artículo, almacén o
+lote— sí falla como error de dominio, antes de tocar el puerto. `lotId` ausente o `null` es la
+existencia **sin** lote, la misma identidad, no una consulta distinta.
+
+**El listado no promete orden.** `listByWarehouse` devuelve todo lo que hay de ese artículo en ese
+almacén —las existencias de cada lote y la que no tiene lote— sin ordenar, sin paginar y sin
+garantizar ninguna secuencia. Si hace falta un orden o una página, es otra operación con un puerto
+que lo declare.
+
 ### Fuera de esta capa (por ahora)
 
 - **Alta, búsqueda y edición del artículo**: son del motor de catálogo. El inventario recibe la
@@ -251,7 +274,9 @@ Cada puerto de la capa de aplicación tiene su suite en `src/contracts`, publica
 `./contracts`: la suite registra los casos que el adaptador tiene que cumplir y el adaptador la corre
 contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte porque importa
 `node:test` y no es parte del núcleo embebible. La fábrica tiene que devolver un adaptador nuevo y
-vacío por caso; los lectores reciben además el sembrado, que trae tres elementos.
+vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
+elementos, y el lector de existencias recibe el gancho opcional `seedMovement` para dejar escritas
+las existencias que los casos leen.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';
@@ -289,7 +314,8 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 - **Reconstruir la existencia desde el historial**: aplicar movimientos ya funciona, pero recalcular
   una existencia desde cero (auditoría o recuperación tras una inconsistencia) todavía no.
-- Casos de uso y puertos de `Stock`: consulta de existencia y listados.
+- Listado paginado de existencias: la consulta por par devuelve lo que hay, sin paginar ni prometer
+  orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice
   único sobre el id del movimiento y la traducción del conflicto son del adaptador.
 - Actualización perdida entre movimientos distintos sobre la misma existencia: `Stock` no lleva
