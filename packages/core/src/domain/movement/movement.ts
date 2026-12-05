@@ -15,6 +15,9 @@ import { MovementId } from './value-objects/movement-id.js';
  * El constructor solo asigna: cada dato pasa por su regla, y la regla es la que valida o falla.
  * `occurredAt` es la fecha del negocio; el movimiento no consulta si el articulo o los almacenes
  * existen, porque el dominio no tiene repositorios.
+ *
+ * El lote no se deduce ni se reparte: lo declara quien registra el hecho, uno por lado. Un
+ * movimiento sin lote afecta la existencia sin lote del almacen que corresponda.
  */
 export class Movement {
   readonly id: MovementId;
@@ -33,7 +36,12 @@ export class Movement {
     this.destination = MovementRules.warehouseOrNull(dto.destinationWarehouseId);
     this.quantity = MovementRules.quantity(dto.quantity);
     this.occurredAt = MovementRules.occurredAt(dto.occurredAt);
-    this.effects = MovementRules.effects(this.origin, this.destination);
+    this.effects = MovementRules.effects(
+      this.origin,
+      this.destination,
+      MovementRules.lotOrNull(dto.originLotId),
+      MovementRules.lotOrNull(dto.destinationLotId),
+    );
     this.kind = MovementRules.kind(this.effects);
     Object.freeze(this);
   }

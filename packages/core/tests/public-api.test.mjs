@@ -9,6 +9,8 @@ test('the package exposes exactly the intended public surface', () => {
     'ArticleId',
     'ArticleIdError',
     'DomainError',
+    'LotId',
+    'LotIdError',
     'Movement',
     'MovementCommands',
     'MovementError',

@@ -1,9 +1,9 @@
 import { equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
-import type { StockRepository } from '../application/stock/index.js';
-import { Stock } from '../domain/stock/index.js';
+import type { StockKey, StockRepository } from '../application/stock/index.js';
 import { ArticleId } from '../domain/shared/index.js';
+import { LotId, Stock } from '../domain/stock/index.js';
 import { WarehouseId } from '../domain/warehouse/index.js';
 
 export interface StockRepositoryContractFactory {
@@ -23,17 +23,31 @@ const otherArticle = new ArticleId('ART-2');
 const first = new WarehouseId('WH-1');
 const second = new WarehouseId('WH-2');
 const unknown = new WarehouseId('WH-3');
+const lot = new LotId('LOT-1');
+const otherLot = new LotId('LOT-2');
 
-function stock(articleId: ArticleId, warehouseId: WarehouseId, quantity: number): Stock {
+function stock(
+  articleId: ArticleId,
+  warehouseId: WarehouseId,
+  lotId: LotId | null,
+  quantity: number,
+): Stock {
   return new Stock({
     articleId: articleId.value,
     warehouseId: warehouseId.value,
+    lotId: lotId?.value ?? null,
     quantity,
   });
 }
 
-function warehouses(stocks: readonly Stock[]): readonly string[] {
-  return stocks.map((saved) => saved.warehouseId.value).sort();
+function key(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null): StockKey {
+  return { articleId, warehouseId, lotId };
+}
+
+function describeStocks(stocks: readonly Stock[]): readonly string[] {
+  return stocks
+    .map((saved) => `${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}`)
+    .sort();
 }
 
 export function stockRepositoryContract({
@@ -51,35 +65,70 @@ export function stockRepositoryContract({
 
   test('stock repository returns only the stocks that exist', async () => {
     const repository = await createRepository();
-    await seed(repository, [stock(article, first, 5), stock(otherArticle, first, 7)]);
+    await seed(repository, [stock(article, first, null, 5), stock(otherArticle, first, null, 7)]);
 
-    const found = await repository.findMany(article, [first, second]);
-    const missing = await repository.findMany(article, [unknown]);
+    const found = await repository.findMany([key(article, first, null), key(article, second, null)]);
+    const missing = await repository.findMany([key(article, unknown, null)]);
 
-    equal(warehouses(found).join('|'), first.value);
+    equal(found.length, 1);
+    equal(found[0]?.warehouseId.value, first.value);
     equal(found[0]?.quantity.value, 5);
     equal(missing.length, 0);
+  });
+
+  test('stock repository keeps the stocks of different lots apart', async () => {
+    const repository = await createRepository();
+    await seed(repository, [
+      stock(article, first, null, 5),
+      stock(article, first, lot, 7),
+      stock(article, first, otherLot, 11),
+    ]);
+
+    const found = await repository.findMany([
+      key(article, first, null),
+      key(article, first, lot),
+      key(article, first, otherLot),
+    ]);
+
+    equal(found.length, 3);
+    equal(
+      found
+        .map((saved) => `${saved.lotId?.value ?? 'none'}:${saved.quantity.value}`)
+        .sort()
+        .join('|'),
+      ['none:5', `${lot.value}:7`, `${otherLot.value}:11`].sort().join('|'),
+    );
+
+    const withoutLot = await repository.findMany([key(article, first, null)]);
+
+    equal(withoutLot.length, 1);
+    equal(withoutLot[0]?.lotId, null);
+    equal(withoutLot[0]?.quantity.value, 5);
   });
 
   test('stock repository persists a whole batch', async () => {
     const repository = await createRepository();
 
-    await repository.saveMany([stock(article, first, 5), stock(article, second, 3)]);
-    const found = await repository.findMany(article, [first, second]);
+    await repository.saveMany([stock(article, first, null, 5), stock(article, second, lot, 3)]);
+    const found = await repository.findMany([key(article, first, null), key(article, second, lot)]);
 
-    equal(warehouses(found).join('|'), [first.value, second.value].sort().join('|'));
+    equal(
+      describeStocks(found).join('|'),
+      [`${first.value}|none`, `${second.value}|${lot.value}`].sort().join('|'),
+    );
   });
 
-  test('stock repository returns a saved stock with the quantity it was saved with', async () => {
+  test('stock repository returns a saved stock with the identity and quantity it was saved with', async () => {
     const repository = await createRepository();
-    const saved = stock(article, first, 11);
+    const saved = stock(article, first, lot, 11);
 
     await repository.saveMany([saved]);
-    const found = await repository.findMany(article, [first]);
+    const found = await repository.findMany([key(article, first, lot)]);
 
     ok(found[0] !== undefined);
     equal(found[0].articleId.value, article.value);
     equal(found[0].warehouseId.value, first.value);
+    equal(found[0].lotId?.value, lot.value);
     equal(found[0].quantity.value, saved.quantity.value);
   });
 }

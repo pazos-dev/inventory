@@ -32,8 +32,8 @@ const warehouseSeed = ['WH-1', 'WH-2', 'WH-3'].map(
   (id) => new Warehouse({ id, name: `Almacen ${id}` }),
 );
 
-function stockKey(articleId, warehouseId) {
-  return `${articleId}|${warehouseId}`;
+function stockKey(articleId, warehouseId, lotId) {
+  return JSON.stringify([articleId, warehouseId, lotId ?? null]);
 }
 
 function createMovementWriter() {
@@ -64,18 +64,26 @@ function createMovementReader(seed) {
 
 function createStockRepository(initial = []) {
   const stocks = new Map(
-    initial.map((stock) => [stockKey(stock.articleId.value, stock.warehouseId.value), stock]),
+    initial.map((stock) => [
+      stockKey(stock.articleId.value, stock.warehouseId.value, stock.lotId?.value ?? null),
+      stock,
+    ]),
   );
   const write = async (batch) => {
     for (const stock of batch) {
-      stocks.set(stockKey(stock.articleId.value, stock.warehouseId.value), stock);
+      stocks.set(
+        stockKey(stock.articleId.value, stock.warehouseId.value, stock.lotId?.value ?? null),
+        stock,
+      );
     }
   };
 
   return {
-    findMany: async (articleId, warehouseIds) =>
-      warehouseIds.flatMap((warehouseId) => {
-        const found = stocks.get(stockKey(articleId.value, warehouseId.value));
+    findMany: async (keys) =>
+      keys.flatMap(({ articleId, warehouseId, lotId }) => {
+        const found = stocks.get(
+          stockKey(articleId.value, warehouseId.value, lotId?.value ?? null),
+        );
         return found === undefined ? [] : [found];
       }),
     saveMany: write,

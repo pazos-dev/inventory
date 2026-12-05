@@ -2,6 +2,8 @@ import { Quantity } from '../shared/value-objects/quantity.js';
 import { DateRules } from '../shared/rules/date.js';
 import { NumberRules } from '../shared/rules/number.js';
 import { Stock } from '../stock/index.js';
+import { StockRules } from '../stock/rules.js';
+import type { LotId } from '../stock/value-objects/lot-id.js';
 import { WarehouseId } from '../warehouse/index.js';
 import { MovementError } from './errors.js';
 
@@ -19,6 +21,11 @@ export class MovementRules {
   /** Almacen presente o ausente: un identificador vacio falla como identificador invalido. */
   static warehouseOrNull(value: string | null | undefined): WarehouseId | null {
     return value === null || value === undefined ? null : new WarehouseId(value);
+  }
+
+  /** Lote declarado o sin lote: el lote es opcional y `null` es un valor, no una ausencia. */
+  static lotOrNull(value: string | null | undefined): LotId | null {
+    return StockRules.lotOrNull(value);
   }
 
   /** La cantidad siempre es positiva: el sentido ya lo dicen los almacenes. */
@@ -60,25 +67,46 @@ export class MovementRules {
 
   /**
    * El efecto, en orden: primero lo que sale, despues lo que entra. De aca se clasifica la clase.
+   *
+   * Cada efecto lleva el lote de su almacen: el lote es parte de la identidad de la existencia que
+   * toca, asi que dos movimientos del mismo articulo en el mismo almacen pueden afectar existencias
+   * distintas. Quien registra el hecho declara ese lote; aca no se reparte nada.
    */
   static effects(
     origin: WarehouseId | null,
     destination: WarehouseId | null,
+    originLot: LotId | null,
+    destinationLot: LotId | null,
   ): readonly StockEffect[] {
     if (origin === null && destination === null) {
       throw MovementError.missingWarehouse();
     }
 
-    if (origin !== null && destination !== null && origin.equals(destination)) {
+    // Un lote sin su almacen no describe ninguna existencia: el par identifica, no el lote solo.
+    if ((origin === null && originLot !== null) || (destination === null && destinationLot !== null)) {
+      throw MovementError.missingWarehouse();
+    }
+
+    // Mover entre dos lotes del mismo almacen si es un movimiento: la identidad es almacen + lote.
+    if (
+      origin !== null &&
+      destination !== null &&
+      origin.equals(destination) &&
+      StockRules.sameLot(originLot, destinationLot)
+    ) {
       throw MovementError.selfTransfer();
     }
 
     const effects: StockEffect[] = [];
     if (origin !== null) {
-      effects.push(Object.freeze({ warehouseId: origin, direction: 'out' } as const));
+      effects.push(
+        Object.freeze({ warehouseId: origin, lotId: originLot, direction: 'out' } as const),
+      );
     }
     if (destination !== null) {
-      effects.push(Object.freeze({ warehouseId: destination, direction: 'in' } as const));
+      effects.push(
+        Object.freeze({ warehouseId: destination, lotId: destinationLot, direction: 'in' } as const),
+      );
     }
 
     return Object.freeze(effects);
@@ -89,5 +117,6 @@ export type MovementKind = (typeof MovementRules.KINDS)[number];
 
 export interface StockEffect {
   readonly warehouseId: WarehouseId;
+  readonly lotId: LotId | null;
   readonly direction: 'in' | 'out';
 }

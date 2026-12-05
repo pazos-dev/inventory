@@ -13,11 +13,27 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | Entidad | Estado | Reglas |
 | --- | --- | --- |
 | `Warehouse` | Implementada | Identidad y nombre obligatorios. El nombre se recorta y conserva su grafía; no se exige unicidad. Igualdad por identidad. |
-| `Movement` | Implementada | Identidad propia, artículo, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. |
-| `Stock` | Implementada | Identidad = par artículo + almacén; la cantidad no la define. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
+| `Movement` | Implementada | Identidad propia, artículo, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote de cada lado lo declara quien registra el hecho. |
+| `Stock` | Implementada | Identidad = artículo + almacén + lote; la cantidad no la define. El lote es opcional y `null` es la existencia **sin** lote, una existencia válida y distinta de las que sí tienen lote. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
 `Movement` = movimiento, `Stock` = existencia.
+
+### Lotes
+
+El lote es **parte de la identidad** de una existencia: una existencia es
+`(articleId, warehouseId, lotId)`. Dos lotes del mismo artículo en el mismo almacén son dos
+existencias distintas, cada una con su cantidad; no son dos filas del mismo saldo.
+
+El lote es **opcional**: `lotId: LotId | null`, y `null` significa «sin lote». La existencia sin
+lote es una existencia válida y completa, no una existencia incompleta ni un comodín: no se
+confunde con ninguna de las que sí tienen lote, y todo lo que funcionaba sin lote sigue
+funcionando con `null`.
+
+**No hay asignación automática.** No hay FIFO, FEFO ni puerto de política: quien registra el
+movimiento declara el lote de cada lado, y omitirlo significa que el movimiento toca la existencia
+sin lote. Repartir una salida entre varios lotes es una decisión que hoy no existe en el core;
+cuando exista, será una operación explícita, no un efecto implícito de registrar un movimiento.
 
 ### Dónde termina el inventario
 
@@ -44,6 +60,7 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 │                                InvalidMovementOccurredAtError, InvalidMovementWarehousesError,
 │                                InvalidMovementSelfTransferError, UnknownMovementArticleError
 ├── StockError                 → InsufficientStockError
+├── LotIdError                 → InvalidLotIdError
 └── ApplicationError           casos de uso, también error de negocio
     └── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
 ```
@@ -86,13 +103,20 @@ después actuar.
 
 ### Decisiones tomadas
 
-- **Objetos de valor con igualdad propia** (`ArticleId`, `WarehouseId`, `MovementId`, `Quantity`):
+- **Objetos de valor con igualdad propia** (`ArticleId`, `WarehouseId`, `MovementId`, `LotId`,
+  `Quantity`):
   comparan por valor y se congelan al construirse, en vez de viajar como texto suelto.
 - **Normalización en el borde**: las identidades se recortan para que dos cargas del mismo código
   se refieran al mismo objeto. La normalización del SKU (mayúsculas) y de la unidad de medida
   (minúsculas) es del catálogo, que es quien asigna esos códigos.
 - **El DTO lleva primitivos**, la entidad valida y convierte. La validación no se puede saltear.
 - **Errores tipados por entidad**, nunca `null`, `undefined` silencioso ni excepciones genéricas.
+- **El lote es identidad, no atributo**: `(articleId, warehouseId, lotId)` define la existencia, y
+  `null` es un valor más de esa identidad, no su ausencia. Por eso `findMany` recibe la identidad
+  completa y `Stock.zero` la exige: un caso de uso no puede olvidarse del lote sin que el tipo se
+  lo diga.
+- **Sin política de asignación de lote**: no hay FIFO/FEFO ni puerto que reparta una salida entre
+  lotes. Declarar el lote es responsabilidad de quien registra el movimiento; el core no adivina.
 - **`Quantity` es compartida**: la usan `Stock` y `Movement` porque un número que no puede ser una
   cantidad no es un problema de stock ni de movimiento, es un problema de la cantidad misma.
 - **El movimiento no declara su clase, la deduce el core**: solo destino es una entrada, solo
@@ -124,7 +148,7 @@ borrado, la consulta y el listado del almacén, el concepto sobre el que se apoy
 | `ArticleCatalog` | `exists(articleId)`. Único punto por donde el core pregunta por el artículo: el catálogo es otro proyecto, así que solo pregunta si existe. |
 | `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
-| `StockRepository` | `findMany(articleId, warehouseIds)` y `saveMany(stocks)`. La identidad es el par y el lote es el de los almacenes que toca un movimiento: la lectura devuelve solo las existencias que ya están. |
+| `StockRepository` | `findMany(keys)` y `saveMany(stocks)`, con `StockKey = articleId + warehouseId + lotId`. La lectura se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y el lote es el de las identidades que toca un movimiento: la lectura devuelve solo las existencias que ya están. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
 | `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
@@ -136,12 +160,13 @@ por caso de uso, porque cada operación necesita una sola.
 | --- | --- |
 | 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
 | 2 | `articles.exists`, **fuera** de la transacción: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
-| 3 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de los almacenes de `movement.effects`, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` para el par que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
+| 3 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de las identidades de `movement.effects` —almacén + lote—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote para la identidad que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
 
-Un traslado mueve de un almacén al otro; una entrada crea la existencia si no existía; una salida
-sobre cero falla con `InsufficientStockError` sin necesidad de una regla aparte. Si algo falla adentro
-de `run`, no queda movimiento ni existencia escrita: por eso la transacción es un puerto y no un
-detalle del adaptador.
+Un traslado mueve del origen al destino la cantidad del lote declarado en cada lado; una entrada
+crea la existencia de ese lote si no existía; una salida que pide más de lo que ese lote tiene falla
+con `InsufficientStockError` sin necesidad de una regla aparte, aunque otro lote del mismo almacén
+tenga unidades. Si algo falla adentro de `run`, no queda movimiento ni existencia escrita: por eso
+la transacción es un puerto y no un detalle del adaptador.
 
 La repetición no cuesta ninguna lectura previa: `insert` la resuelve adentro de la transacción con el
 índice único del adaptador y devuelve el movimiento guardado. La unidad de trabajo sigue haciendo
@@ -156,9 +181,11 @@ destino es `inbound`, solo origen es `outbound`, los dos es `transfer`, y ningun
 llamador describe el hecho —artículo, almacenes, cantidad, fecha— y no puede mentir sobre la
 intención.
 
-`Movement.effects` es esa deducción hecha dato: la lista de almacenes con su dirección, primero lo que
-sale y después lo que entra. El caso de uso la recorre y no conoce ninguna clase, así que un tipo nuevo
-—una merma, un ajuste— aparece en el dominio y el comando no se toca. Por eso no hay un handler por
+`Movement.effects` es esa deducción hecha dato: la lista de almacén + lote + dirección, primero lo
+que sale y después lo que entra. El lote viaja en el efecto y no en `kind`: dos movimientos del
+mismo artículo en el mismo almacén pueden afectar existencias distintas. El caso de uso la recorre
+y no conoce ninguna clase, así que un tipo nuevo —una merma, un ajuste— aparece en el dominio y el
+comando no se toca. Por eso no hay un handler por
 `kind`: `kind` es la etiqueta para leer y listar, no el que conduce el efecto.
 
 | Operación | Firma | Peticiones | Resultado |
@@ -213,6 +240,8 @@ catálogo del dominio y después el chequeo —que necesita el repositorio— en
 - **Paginación por cursor**: los listados usan `limit`/`offset`. Si el volumen lo pide, el puerto
   cambia de contrato, no el caso de uso.
 - **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
+- **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
+  Repartir una cantidad entre lotes es otra operación y no se implementa acá.
 - **Reconstruir la existencia desde el historial**: hoy la existencia se escribe al aplicar cada
   movimiento; recalcularla desde cero (auditoría, recuperación) es otra operación y no existe.
 
@@ -243,6 +272,7 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 | Ruta | Contenido |
 | --- | --- |
 | `src/domain/shared/value-objects/` | `Quantity`, la cantidad compartida, y `ArticleId`, la referencia al artículo del catálogo |
+| `src/domain/stock/value-objects/` | `LotId`, la referencia al lote que declara quien registra el movimiento |
 | `src/domain/shared/errors/` | `DomainError`, raíz de los errores de negocio |
 | `src/domain/shared/rules/` | Reglas reusables: texto (recorte y no-vacío), número y fecha |
 | `src/domain/<entidad>/` | Una carpeta por entidad: `dto.ts`, `rules.ts` (`XRules` estática), `errors.ts` (`XError` estática), `value-objects/`, la entidad y su `index.ts` |

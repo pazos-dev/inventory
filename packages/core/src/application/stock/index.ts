@@ -1,1 +1,1 @@
-export type { StockRepository } from './ports.js';
+export type { StockKey, StockRepository } from './ports.js';

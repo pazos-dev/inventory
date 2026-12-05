@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   ArticleId,
   ArticleIdError,
+  LotId,
+  LotIdError,
   Movement,
   MovementError,
   MovementId,
@@ -13,6 +15,15 @@ import {
 } from '../../dist/index.js';
 
 const occurredAt = new Date('2026-01-15T10:00:00.000Z');
+
+/** Lo observable de un efecto, en el orden en que el movimiento los deduce. */
+function describeEffects(effects) {
+  return effects.map((effect) => [
+    effect.warehouseId.value,
+    effect.direction,
+    effect.lotId?.value ?? null,
+  ]);
+}
 const entering = {
   id: 'MOV-1',
   articleId: 'ART-1',
@@ -59,7 +70,72 @@ test('an inbound movement affects only the destination, as an increase', () => {
   assert.ok(effects[0].warehouseId instanceof WarehouseId);
   assert.equal(effects[0].warehouseId.value, 'WH-2');
   assert.equal(effects[0].direction, 'in');
+  assert.equal(effects[0].lotId, null);
   assert.ok(Object.isFrozen(effects));
+});
+
+test('an inbound movement with a lot affects the destination lot, not the stock without lot', () => {
+  const { effects } = new Movement({ ...entering, destinationLotId: ' LOT-1 ' });
+
+  assert.equal(effects.length, 1);
+  assert.ok(effects[0].lotId instanceof LotId);
+  assert.equal(effects[0].lotId.value, 'LOT-1');
+  assert.equal(effects[0].direction, 'in');
+});
+
+test('an outbound movement affects only the origin lot', () => {
+  const { effects } = new Movement({
+    ...entering,
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: null,
+  });
+
+  assert.deepEqual(describeEffects(effects), [['WH-1', 'out', 'LOT-1']]);
+});
+
+test('a transfer takes the origin lot for the out effect and the destination lot for the in effect', () => {
+  const { effects } = new Movement({
+    ...entering,
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: 'WH-2',
+    destinationLotId: 'LOT-2',
+  });
+
+  assert.deepEqual(describeEffects(effects), [
+    ['WH-1', 'out', 'LOT-1'],
+    ['WH-2', 'in', 'LOT-2'],
+  ]);
+});
+
+test('a movement accepts no lot, one lot, or a lot on each side', () => {
+  assert.equal(new Movement(entering).effects[0].lotId, null);
+  assert.equal(
+    new Movement({ ...entering, destinationLotId: null }).effects[0].lotId,
+    null,
+  );
+  assert.equal(
+    new Movement({ ...entering, destinationLotId: 'LOT-1' }).effects[0].lotId.value,
+    'LOT-1',
+  );
+});
+
+test('a movement rejects an invalid lot identity', () => {
+  assert.throws(
+    () => new Movement({ ...entering, destinationLotId: '  ' }),
+    (error) => error instanceof LotIdError && error.name === 'InvalidLotIdError',
+  );
+  assert.throws(
+    () =>
+      new Movement({
+        ...entering,
+        originWarehouseId: 'WH-1',
+        originLotId: '',
+        destinationWarehouseId: 'WH-2',
+      }),
+    (error) => error instanceof LotIdError && error.name === 'InvalidLotIdError',
+  );
 });
 
 test('an effect cannot be changed once the movement is built', () => {
@@ -91,13 +167,10 @@ test('a transfer leaves the origin before entering the destination', () => {
     destinationWarehouseId: 'WH-2',
   });
 
-  assert.deepEqual(
-    effects.map((effect) => [effect.warehouseId.value, effect.direction]),
-    [
-      ['WH-1', 'out'],
-      ['WH-2', 'in'],
-    ],
-  );
+  assert.deepEqual(describeEffects(effects), [
+    ['WH-1', 'out', null],
+    ['WH-2', 'in', null],
+  ]);
 });
 
 test('an explicit kind sent in the dto is ignored', () => {
@@ -117,6 +190,41 @@ test('a transfer to the same warehouse moves nothing', () => {
   assert.throws(
     () => new Movement({ ...entering, originWarehouseId: 'WH-1', destinationWarehouseId: ' WH-1 ' }),
     (error) => error instanceof MovementError && error.name === 'InvalidMovementSelfTransferError',
+  );
+});
+
+test('a movement rejects a lot without its warehouse', () => {
+  assert.throws(
+    () =>
+      new Movement({
+        ...entering,
+        destinationWarehouseId: null,
+        destinationLotId: 'LOT-2',
+      }),
+    (error) => error instanceof MovementError && error.name === 'InvalidMovementWarehousesError',
+  );
+});
+
+test('a transfer between two lots of the same warehouse moves stock between them', () => {
+  const movement = new Movement({
+    ...entering,
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: 'WH-1',
+    destinationLotId: 'LOT-2',
+  });
+
+  assert.equal(movement.kind, 'transfer');
+  assert.deepEqual(
+    movement.effects.map((effect) => [
+      effect.warehouseId.value,
+      effect.lotId === null ? null : effect.lotId.value,
+      effect.direction,
+    ]),
+    [
+      ['WH-1', 'LOT-1', 'out'],
+      ['WH-1', 'LOT-2', 'in'],
+    ],
   );
 });
 

@@ -35,10 +35,14 @@ function createCatalog(known = ['ART-1']) {
  * falla, como la transaccion del adaptador.
  */
 function createLedger(initial = []) {
-  const key = (articleId, warehouseId) => `${articleId}|${warehouseId}`;
+  const key = (articleId, warehouseId, lotId = null) =>
+    JSON.stringify([articleId, warehouseId, lotId]);
   const transaction = { depth: 0 };
   let stocks = new Map(
-    initial.map((stock) => [key(stock.articleId.value, stock.warehouseId.value), stock]),
+    initial.map((stock) => [
+      key(stock.articleId.value, stock.warehouseId.value, stock.lotId?.value ?? null),
+      stock,
+    ]),
   );
   let movements = new Map();
   let calls = { insert: 0, findById: 0 };
@@ -46,11 +50,11 @@ function createLedger(initial = []) {
   let asked = null;
 
   const stockStore = {
-    findMany: async (articleId, warehouseIds) => {
+    findMany: async (keys) => {
       assert.ok(transaction.depth > 0, 'a stock is only read inside the unit of work');
       stockCalls.findMany += 1;
-      return warehouseIds.flatMap((warehouseId) => {
-        const found = stocks.get(key(articleId.value, warehouseId.value));
+      return keys.flatMap(({ articleId, warehouseId, lotId }) => {
+        const found = stocks.get(key(articleId.value, warehouseId.value, lotId?.value ?? null));
         return found === undefined ? [] : [found];
       });
     },
@@ -58,10 +62,14 @@ function createLedger(initial = []) {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
       stockCalls.saveMany += 1;
       for (const stock of batch) {
-        stocks.set(key(stock.articleId.value, stock.warehouseId.value), stock);
+        stocks.set(
+          key(stock.articleId.value, stock.warehouseId.value, stock.lotId?.value ?? null),
+          stock,
+        );
       }
     },
-    get: (articleId, warehouseId) => stocks.get(key(articleId, warehouseId)) ?? null,
+    get: (articleId, warehouseId, lotId = null) =>
+      stocks.get(key(articleId, warehouseId, lotId)) ?? null,
     size: () => stocks.size,
     calls: () => stockCalls,
     snapshot: () => new Map(stocks),
@@ -217,6 +225,85 @@ test('a movement without enough stock is rejected and stores nothing', async () 
 
   assert.equal(d.movements.size(), 0);
   assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 3);
+});
+
+test('an inbound movement with a lot creates the stock of that lot, not the one without lot', async () => {
+  const d = deps([new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 4 })]);
+
+  const result = await register(d, { ...enteringDto, destinationLotId: ' LOT-1 ' });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.stocks[0].lotId.value, 'LOT-1');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 4);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 10);
+  assert.equal(d.stocks.size(), 2);
+});
+
+test('an outbound movement with a lot decreases only that lot', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 7 }),
+  ]);
+
+  const result = await register(d, {
+    ...enteringDto,
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: null,
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 3);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
+});
+
+test('a lot without enough stock is rejected even when another lot has stock', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 100 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 3 }),
+  ]);
+
+  await assert.rejects(
+    register(d, {
+      ...enteringDto,
+      originWarehouseId: 'WH-1',
+      originLotId: 'LOT-1',
+      destinationWarehouseId: null,
+      quantity: 5,
+    }),
+    (error) =>
+      error instanceof StockError &&
+      error.name === 'InsufficientStockError' &&
+      error.message === 'insufficient stock: available 3, requested 5',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 3);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 100);
+});
+
+test('a transfer with lots reads once and writes once', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 20 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', lotId: 'LOT-2', quantity: 3 }),
+  ]);
+
+  const result = await register(d, {
+    ...enteringDto,
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: 'WH-2',
+    destinationLotId: 'LOT-2',
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
+  assert.equal(d.stocks.get('ART-1', 'WH-2', 'LOT-2').quantity.value, 7);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-2').quantity.value, 20);
 });
 
 test('a movement of an unknown article is rejected before touching the stock', async () => {
@@ -380,4 +467,26 @@ test('listing movements returns a page and reports whether more remain', async (
     ['MOV-3'],
   );
   assert.equal(second.hasMore, false);
+});
+
+test('a transfer between two lots of one warehouse moves only those stocks', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 3 }),
+  ]);
+
+  const result = await register(d, {
+    ...enteringDto,
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: 'WH-1',
+    destinationLotId: 'LOT-2',
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.movement.kind, 'transfer');
+  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-2').quantity.value, 7);
 });
