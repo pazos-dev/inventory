@@ -106,6 +106,19 @@ export function stockRepositoryContract({
     equal(withoutLot[0]?.quantity.value, 5);
   });
 
+  test('stock repository returns nothing for a lot that does not exist', async () => {
+    const repository = await createRepository();
+    const missingLot = new LotId('LOT-3');
+    await seed(repository, [stock(article, first, lot, 7), stock(article, first, otherLot, 11)]);
+
+    // Ni el lote de al lado ni el stock sin lote: la clave ausente no es ninguna de las dos.
+    const missing = await repository.findMany([key(article, first, missingLot)]);
+    const withoutLot = await repository.findMany([key(article, first, null)]);
+
+    equal(missing.length, 0);
+    equal(withoutLot.length, 0);
+  });
+
   test('stock repository persists a whole batch', async () => {
     const repository = await createRepository();
 

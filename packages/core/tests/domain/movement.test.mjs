@@ -194,15 +194,16 @@ test('a transfer to the same warehouse moves nothing', () => {
 });
 
 test('a movement rejects a lot without its warehouse', () => {
-  assert.throws(
-    () =>
-      new Movement({
-        ...entering,
-        destinationWarehouseId: null,
-        destinationLotId: 'LOT-2',
-      }),
-    (error) => error instanceof MovementError && error.name === 'InvalidMovementWarehousesError',
-  );
+  const rejects = (dto) =>
+    assert.throws(
+      () => new Movement({ ...entering, ...dto }),
+      (error) => error instanceof MovementError && error.name === 'InvalidMovementWarehousesError',
+    );
+
+  // Destino sin almacen pero con lote: el lote no tiene donde aplicarse.
+  rejects({ originWarehouseId: 'WH-1', destinationWarehouseId: null, destinationLotId: 'LOT-2' });
+  // Lote de origen sin almacen de origen, con destino valido.
+  rejects({ originWarehouseId: null, originLotId: 'LOT-1', destinationWarehouseId: 'WH-1' });
 });
 
 test('a transfer between two lots of the same warehouse moves stock between them', () => {
