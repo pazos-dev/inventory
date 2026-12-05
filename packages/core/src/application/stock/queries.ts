@@ -29,11 +29,11 @@ export class StockQueries {
   }
 
   /** Una existencia por lote, la que no tiene lote incluida, y sin orden garantizado. */
-  static async listByWarehouse(
+  static async listByArticleAndWarehouse(
     reader: StockReader,
     articleId: string,
     warehouseId: string,
   ): Promise<readonly Stock[]> {
-    return reader.findByWarehouse(new ArticleId(articleId), new WarehouseId(warehouseId));
+    return reader.findByArticleAndWarehouse(new ArticleId(articleId), new WarehouseId(warehouseId));
   }
 }

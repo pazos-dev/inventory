@@ -12,7 +12,7 @@ export interface StockReaderContractFactory {
    * Como deja el adaptador un lote ya escrito. Por defecto es el `saveMany` del lector cuando
    * tambien escribe; el adaptador de solo lectura pasa aca su propio camino.
    */
-  readonly seedMovement?: (reader: StockReader, stocks: readonly Stock[]) => Promise<void>;
+  readonly seedStocks?: (reader: StockReader, stocks: readonly Stock[]) => Promise<void>;
 }
 
 const article = new ArticleId('ART-1');
@@ -41,7 +41,7 @@ function key(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null
   return { articleId, warehouseId, lotId };
 }
 
-/** Lote y cantidad, sin almacen: los casos de `findByWarehouse` ya fijan el par. */
+/** Lote y cantidad, sin almacen: los casos de `findByArticleAndWarehouse` ya fijan el par. */
 function label(saved: Stock): string {
   return `${saved.lotId?.value ?? 'none'}:${saved.quantity.value}`;
 }
@@ -52,18 +52,18 @@ function sortedLabels(stocks: readonly Stock[]): readonly string[] {
 
 export function stockReaderContract({
   createReader,
-  seedMovement,
+  seedStocks,
 }: StockReaderContractFactory): void {
   const seed = async (reader: StockReader, stocks: readonly Stock[]): Promise<void> => {
-    if (seedMovement !== undefined) {
-      await seedMovement(reader, stocks);
+    if (seedStocks !== undefined) {
+      await seedStocks(reader, stocks);
       return;
     }
 
     // Un lector de solo lectura no siembra solo: sin el gancho no habria caso que correr.
     const saveMany = (reader as Partial<StockRepository>).saveMany;
     if (saveMany === undefined) {
-      throw new Error('the stock reader writes nothing: pass seedMovement to seed it');
+      throw new Error('the stock reader writes nothing: pass seedStocks to seed it');
     }
 
     await saveMany.call(reader, stocks);
@@ -77,7 +77,7 @@ export function stockReaderContract({
       stock(article, first, otherLot, 11),
     ]);
 
-    const found = await reader.findByWarehouse(article, first);
+    const found = await reader.findByArticleAndWarehouse(article, first);
 
     equal(found.length, 3);
     equal(
@@ -95,7 +95,7 @@ export function stockReaderContract({
       stock(article, second, lot, 13),
     ]);
 
-    const found = await reader.findByWarehouse(article, first);
+    const found = await reader.findByArticleAndWarehouse(article, first);
 
     equal(found.length, 2);
     ok(
@@ -110,14 +110,14 @@ export function stockReaderContract({
     const reader = await createReader();
     await seed(reader, [stock(article, first, null, 5)]);
 
-    const nothing = await reader.findByWarehouse(article, unknown);
-    const emptyArticle = await reader.findByWarehouse(otherArticle, first);
+    const nothing = await reader.findByArticleAndWarehouse(article, unknown);
+    const emptyArticle = await reader.findByArticleAndWarehouse(otherArticle, first);
 
     equal(nothing.length, 0);
     equal(emptyArticle.length, 0);
   });
 
-  test('stock reader answers the same sequence twice for the same pair', async () => {
+  test('stock reader answers the same set twice for the same pair', async () => {
     const reader = await createReader();
     await seed(reader, [
       stock(article, first, null, 5),
@@ -126,11 +126,11 @@ export function stockReaderContract({
       stock(otherArticle, first, lot, 13),
     ]);
 
-    // Sin ordenar: el puerto no promete orden, solo que la misma consulta se responde igual.
-    const once = (await reader.findByWarehouse(article, first)).map(label).join('|');
-    const twice = (await reader.findByWarehouse(article, first)).map(label).join('|');
+    // Ordenado a proposito: el puerto no promete orden, promete que la misma consulta devuelve lo mismo.
+    const ordered = async () =>
+      (await reader.findByArticleAndWarehouse(article, first)).map(label).sort().join('|');
 
-    equal(once, twice);
+    equal(await ordered(), await ordered());
   });
 
   test('stock reader returns only the stocks that exist', async () => {

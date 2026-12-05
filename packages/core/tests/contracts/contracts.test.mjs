@@ -87,14 +87,14 @@ function createStockRepository(initial = []) {
         );
         return found === undefined ? [] : [found];
       }),
-    findByWarehouse: async (articleId, warehouseId) =>
+    findByArticleAndWarehouse: async (articleId, warehouseId) =>
       [...stocks.values()].filter(
         (stock) =>
           stock.articleId.value === articleId.value &&
           stock.warehouseId.value === warehouseId.value,
       ),
     saveMany: write,
-    seedMovement: write,
+    seedStocks: write,
   };
 }
 
@@ -155,15 +155,15 @@ movementReaderContract({
 
 stockRepositoryContract({
   createRepository: createStockRepository,
-  seedMovement: async (repository, stocks) => {
-    await repository.seedMovement(stocks);
+  seedStocks: async (repository, stocks) => {
+    await repository.seedStocks(stocks);
   },
 });
 
 stockReaderContract({
   createReader: createStockRepository,
-  seedMovement: async (reader, stocks) => {
-    await reader.seedMovement(stocks);
+  seedStocks: async (reader, stocks) => {
+    await reader.seedStocks(stocks);
   },
 });
 

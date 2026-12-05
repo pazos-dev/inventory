@@ -150,7 +150,7 @@ un movimiento, nunca a mano.
 | `ArticleCatalog` | `exists(articleId)`. Único punto por donde el core pregunta por el artículo: el catálogo es otro proyecto, así que solo pregunta si existe. |
 | `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
-| `StockReader` | `findMany(keys)` y `findByWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
+| `StockReader` | `findMany(keys)` y `findByArticleAndWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByArticleAndWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
 | `StockRepository` | `saveMany(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; quien solo consulta recibe el lector y no puede escribir. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
@@ -244,14 +244,14 @@ no puede escribir ni por accidente.
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
 | `StockQueries.get` | `(reader, { articleId, warehouseId, lotId? })` | 1 (`findMany`) | La existencia de ese lote, o `null` si no existe. |
-| `StockQueries.listByWarehouse` | `(reader, articleId, warehouseId)` | 1 (`findByWarehouse`) | Las existencias del par, una por lote, la que no tiene lote incluida. |
+| `StockQueries.listByArticleAndWarehouse` | `(reader, articleId, warehouseId)` | 1 (`findByArticleAndWarehouse`) | Las existencias del par, una por lote, la que no tiene lote incluida. |
 
 **La ausencia es una respuesta.** Una existencia que todavía no se creó responde `null`, no es un
 error: la existencia es la proyección del historial. Una identidad inválida —artículo, almacén o
 lote— sí falla como error de dominio, antes de tocar el puerto. `lotId` ausente o `null` es la
 existencia **sin** lote, la misma identidad, no una consulta distinta.
 
-**El listado no promete orden.** `listByWarehouse` devuelve todo lo que hay de ese artículo en ese
+**El listado no promete orden.** `listByArticleAndWarehouse` devuelve todo lo que hay de ese artículo en ese
 almacén —las existencias de cada lote y la que no tiene lote— sin ordenar, sin paginar y sin
 garantizar ninguna secuencia. Si hace falta un orden o una página, es otra operación con un puerto
 que lo declare.
@@ -275,7 +275,7 @@ Cada puerto de la capa de aplicación tiene su suite en `src/contracts`, publica
 contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte porque importa
 `node:test` y no es parte del núcleo embebible. La fábrica tiene que devolver un adaptador nuevo y
 vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
-elementos, y el lector de existencias recibe el gancho opcional `seedMovement` para dejar escritas
+elementos, y el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas
 las existencias que los casos leen.
 
 ```ts

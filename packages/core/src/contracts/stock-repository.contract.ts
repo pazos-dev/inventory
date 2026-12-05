@@ -12,7 +12,7 @@ export interface StockRepositoryContractFactory {
    * Como deja el adaptador un lote ya escrito. Por defecto es `saveMany`; el adaptador que solo
    * materializa existencias a traves de un movimiento pasa aca su propio camino.
    */
-  readonly seedMovement?: (
+  readonly seedStocks?: (
     repository: StockRepository,
     stocks: readonly Stock[],
   ) => Promise<void>;
@@ -52,15 +52,15 @@ function describeStocks(stocks: readonly Stock[]): readonly string[] {
 
 export function stockRepositoryContract({
   createRepository,
-  seedMovement,
+  seedStocks,
 }: StockRepositoryContractFactory): void {
   const seed = async (repository: StockRepository, stocks: readonly Stock[]): Promise<void> => {
-    if (seedMovement === undefined) {
+    if (seedStocks === undefined) {
       await repository.saveMany(stocks);
       return;
     }
 
-    await seedMovement(repository, stocks);
+    await seedStocks(repository, stocks);
   };
 
   test('stock repository returns only the stocks that exist', async () => {

@@ -35,7 +35,7 @@ function stockKey(item) {
  */
 function createStore(initial = []) {
   const stocks = new Map(initial.map((item) => [stockKey(item), item]));
-  const calls = { findMany: 0, findByWarehouse: 0, saveMany: 0 };
+  const calls = { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0 };
 
   const reader = {
     findMany: async (keys) => {
@@ -47,8 +47,8 @@ function createStore(initial = []) {
         return found === undefined ? [] : [found];
       });
     },
-    findByWarehouse: async (articleId, warehouseId) => {
-      calls.findByWarehouse += 1;
+    findByArticleAndWarehouse: async (articleId, warehouseId) => {
+      calls.findByArticleAndWarehouse += 1;
       return [...stocks.values()].filter(
         (item) => item.articleId.equals(articleId) && item.warehouseId.equals(warehouseId),
       );
@@ -74,7 +74,7 @@ function createForbiddenReader() {
     throw new Error('the reader must not be asked with an invalid identity');
   };
 
-  return { findMany: refuse, findByWarehouse: refuse };
+  return { findMany: refuse, findByArticleAndWarehouse: refuse };
 }
 
 function seededStore() {
@@ -101,7 +101,7 @@ test('reading a stock returns the one of that lot', async () => {
   assert.equal(found.warehouseId.value, first);
   assert.equal(found.lotId.value, lot);
   assert.equal(found.quantity.value, 7);
-  assert.deepEqual(store.calls, { findMany: 1, findByWarehouse: 0, saveMany: 0 });
+  assert.deepEqual(store.calls, { findMany: 1, findByArticleAndWarehouse: 0, saveMany: 0 });
 });
 
 test('reading a stock without a lot reads the existence without lot', async () => {
@@ -154,7 +154,7 @@ test('reading an absent article and warehouse pair answers null', async () => {
 test('listing by warehouse returns the two lots plus the stock without lot', async () => {
   const store = seededStore();
 
-  const listed = await StockQueries.listByWarehouse(store.reader, article, first);
+  const listed = await StockQueries.listByArticleAndWarehouse(store.reader, article, first);
 
   assert.equal(listed.length, 3);
   assert.deepEqual(
@@ -164,7 +164,7 @@ test('listing by warehouse returns the two lots plus the stock without lot', asy
   assert.ok(
     listed.every((item) => item.articleId.value === article && item.warehouseId.value === first),
   );
-  assert.deepEqual(store.calls, { findMany: 0, findByWarehouse: 1, saveMany: 0 });
+  assert.deepEqual(store.calls, { findMany: 0, findByArticleAndWarehouse: 1, saveMany: 0 });
 });
 
 test('reading with an invalid article id fails before asking the reader', async () => {
@@ -214,14 +214,14 @@ test('reading with an invalid lot id fails before asking the reader', async () =
 
 test('listing with an invalid article id fails before asking the reader', async () => {
   await assert.rejects(
-    () => StockQueries.listByWarehouse(createForbiddenReader(), ' ', first),
+    () => StockQueries.listByArticleAndWarehouse(createForbiddenReader(), ' ', first),
     (error) => error instanceof ArticleIdError && error.name === 'InvalidArticleIdError',
   );
 });
 
 test('listing with an invalid warehouse id fails before asking the reader', async () => {
   await assert.rejects(
-    () => StockQueries.listByWarehouse(createForbiddenReader(), article, '  '),
+    () => StockQueries.listByArticleAndWarehouse(createForbiddenReader(), article, '  '),
     (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseIdError',
   );
 });
