@@ -76,6 +76,26 @@ export function stockRepositoryContract({
     equal(missing.length, 0);
   });
 
+  test('stock repository reads the article across warehouses and answers nothing for what it lacks', async () => {
+    const repository = await createRepository();
+    await seed(repository, [
+      stock(article, first, null, 5),
+      stock(article, second, lot, 7),
+      stock(otherArticle, second, null, 11),
+    ]);
+
+    const pair = await repository.findByArticle(article, first);
+    const everywhere = await repository.findByArticle(article);
+    const nothing = await repository.findByArticle(otherArticle, first);
+
+    equal(pair.length, 1);
+    equal(pair[0]?.warehouseId.value, first.value);
+    // Sin almacen la lectura cruza los dos del articulo y no trae el de al lado.
+    equal(everywhere.length, 2);
+    equal(new Set(everywhere.map((saved) => saved.warehouseId.value)).size, 2);
+    equal(nothing.length, 0);
+  });
+
   test('stock repository keeps the stocks of different lots apart', async () => {
     const repository = await createRepository();
     await seed(repository, [

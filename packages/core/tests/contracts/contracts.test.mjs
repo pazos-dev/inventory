@@ -91,11 +91,11 @@ function createStockRepository(initial = []) {
         );
         return found === undefined ? [] : [found];
       }),
-    findByArticleAndWarehouse: async (articleId, warehouseId) =>
+    findByArticle: async (articleId, warehouseId) =>
       [...stocks.values()].filter(
         (stock) =>
           stock.articleId.value === articleId.value &&
-          stock.warehouseId.value === warehouseId.value,
+          (warehouseId === undefined || stock.warehouseId.value === warehouseId.value),
       ),
     saveMany: write,
     replaceAll: async (batch) => {

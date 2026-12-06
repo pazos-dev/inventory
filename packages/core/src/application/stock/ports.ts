@@ -19,19 +19,21 @@ export interface StockKey {
  * Lectura de existencias, sin ninguna forma de escribir.
  *
  * `findMany` pide la identidad completa porque el movimiento ya sabe que lote toca, lote incluido.
- * `findByArticleAndWarehouse` es la lectura por par: devuelve todas las existencias de ese articulo en ese
- * almacen, cualquiera sea su lote y tambien la que no tiene lote.
+ * `findByArticle` es la lectura por articulo: sin almacen devuelve todo lo que el articulo tiene en
+ * todos los almacenes, y con almacen se limita a ese par.
  */
 export interface StockReader {
   /** Solo las existencias que ya estan: la que falta no existe todavia, no es un error. */
   findMany(keys: readonly StockKey[]): Promise<readonly Stock[]>;
 
   /**
-   * Una existencia por lote, sin orden garantizado; el par que no tiene existencias responde `[]`.
+   * Una existencia por lote, sin orden garantizado; el articulo o el par que no tiene existencias
+   * responde `[]`.
    *
+   * Sin `warehouseId` no hay par que fijar: la respuesta cruza todos los almacenes del articulo.
    * No hay promesa de orden ni de pagina: el adaptador devuelve lo que tiene.
    */
-  findByArticleAndWarehouse(articleId: ArticleId, warehouseId: WarehouseId): Promise<readonly Stock[]>;
+  findByArticle(articleId: ArticleId, warehouseId?: WarehouseId): Promise<readonly Stock[]>;
 }
 
 /**

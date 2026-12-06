@@ -41,7 +41,7 @@ function key(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null
   return { articleId, warehouseId, lotId };
 }
 
-/** Lote y cantidad, sin almacen: los casos de `findByArticleAndWarehouse` ya fijan el par. */
+/** Lote y cantidad, sin almacen: los casos de `findByArticle` con almacen ya fijan el par. */
 function label(saved: Stock): string {
   return `${saved.lotId?.value ?? 'none'}:${saved.quantity.value}`;
 }
@@ -77,7 +77,7 @@ export function stockReaderContract({
       stock(article, first, otherLot, 11),
     ]);
 
-    const found = await reader.findByArticleAndWarehouse(article, first);
+    const found = await reader.findByArticle(article, first);
 
     equal(found.length, 3);
     equal(
@@ -95,7 +95,7 @@ export function stockReaderContract({
       stock(article, second, lot, 13),
     ]);
 
-    const found = await reader.findByArticleAndWarehouse(article, first);
+    const found = await reader.findByArticle(article, first);
 
     equal(found.length, 2);
     ok(
@@ -110,11 +110,38 @@ export function stockReaderContract({
     const reader = await createReader();
     await seed(reader, [stock(article, first, null, 5)]);
 
-    const nothing = await reader.findByArticleAndWarehouse(article, unknown);
-    const emptyArticle = await reader.findByArticleAndWarehouse(otherArticle, first);
+    const nothing = await reader.findByArticle(article, unknown);
+    const emptyArticle = await reader.findByArticle(otherArticle, first);
 
     equal(nothing.length, 0);
     equal(emptyArticle.length, 0);
+  });
+
+  test('stock reader returns every warehouse of the article when no warehouse is asked', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, null, 5),
+      stock(article, first, lot, 7),
+      stock(article, second, lot, 11),
+      stock(article, second, otherLot, 13),
+      stock(otherArticle, second, lot, 17),
+    ]);
+
+    const found = await reader.findByArticle(article);
+
+    // Los dos almacenes del articulo, y el articulo de al lado afuera.
+    equal(found.length, 4);
+    ok(found.every((saved) => saved.articleId.value === article.value));
+    equal(new Set(found.map((saved) => saved.warehouseId.value)).size, 2);
+  });
+
+  test('stock reader answers an empty list for an article that has nothing in any warehouse', async () => {
+    const reader = await createReader();
+    await seed(reader, [stock(article, first, null, 5), stock(article, second, lot, 7)]);
+
+    const nothing = await reader.findByArticle(otherArticle);
+
+    equal(nothing.length, 0);
   });
 
   test('stock reader answers the same set twice for the same pair', async () => {
@@ -128,7 +155,7 @@ export function stockReaderContract({
 
     // Ordenado a proposito: el puerto no promete orden, promete que la misma consulta devuelve lo mismo.
     const ordered = async () =>
-      (await reader.findByArticleAndWarehouse(article, first)).map(label).sort().join('|');
+      (await reader.findByArticle(article, first)).map(label).sort().join('|');
 
     equal(await ordered(), await ordered());
   });

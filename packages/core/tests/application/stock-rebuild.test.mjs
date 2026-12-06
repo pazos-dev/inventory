@@ -76,7 +76,7 @@ function createHistory(seed, { isTransactionOpen = () => true } = {}) {
  */
 function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {}) {
   const stored = new Map();
-  const calls = { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0, replaceAll: 0 };
+  const calls = { findMany: 0, findByArticle: 0, saveMany: 0, replaceAll: 0 };
   const replacements = [];
 
   const repository = {
@@ -89,10 +89,12 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
         return found === undefined ? [] : [found];
       });
     },
-    findByArticleAndWarehouse: async (articleId, warehouseId) => {
-      calls.findByArticleAndWarehouse += 1;
+    findByArticle: async (articleId, warehouseId) => {
+      calls.findByArticle += 1;
       return [...stored.values()].filter(
-        (item) => item.articleId.equals(articleId) && item.warehouseId.equals(warehouseId),
+        (item) =>
+          item.articleId.equals(articleId) &&
+          (warehouseId === undefined || item.warehouseId.equals(warehouseId)),
       );
     },
     saveMany: async (batch) => {
@@ -318,7 +320,7 @@ test('rebuilding replaces a drifted stock instead of adding to it', async () => 
 
   assert.deepEqual(describeStocks(result.stocks), [`${article}|${first}|none|10`]);
   assert.deepEqual(describeStocks(store.all()), [`${article}|${first}|none|10`]);
-  assert.deepEqual(store.calls, { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0, replaceAll: 1 });
+  assert.deepEqual(store.calls, { findMany: 0, findByArticle: 0, saveMany: 0, replaceAll: 1 });
 });
 
 test('rebuilding a history that drives a stock below zero fails with the movement id and writes nothing', async () => {
@@ -358,7 +360,7 @@ test('rebuilding a history that drives a stock below zero fails with the movemen
   // Ni media reconstruccion ni un reemplazo viejo: el guardado queda intacto.
   assert.deepEqual(store.calls, {
     findMany: 0,
-    findByArticleAndWarehouse: 0,
+    findByArticle: 0,
     saveMany: 0,
     replaceAll: 0,
   });
@@ -532,9 +534,11 @@ function createLedger() {
         );
         return found === undefined ? [] : [found];
       }),
-    findByArticleAndWarehouse: async (articleId, warehouseId) =>
+    findByArticle: async (articleId, warehouseId) =>
       [...stocks.values()].filter(
-        (item) => item.articleId.equals(articleId) && item.warehouseId.equals(warehouseId),
+        (item) =>
+          item.articleId.equals(articleId) &&
+          (warehouseId === undefined || item.warehouseId.equals(warehouseId)),
       ),
     saveMany: async (batch) => {
       for (const item of batch) {
