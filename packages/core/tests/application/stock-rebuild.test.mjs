@@ -62,17 +62,22 @@ function movementOf(id, occurredAt, changes = {}) {
 }
 
 /** Historial de solo lectura que respeta el orden del puerto y cuenta cada pagina pedida. */
-function createHistory(seed) {
+function createHistory(seed, { isTransactionOpen = () => true } = {}) {
   const ordered = [...seed].sort(byOccurredAtThenId);
   const reads = [];
+  const outside = { count: 0 };
 
   return {
     findById: async (id) => ordered.find((item) => item.id.equals(id)) ?? null,
     list: async (query) => {
+      if (!isTransactionOpen()) {
+        outside.count += 1;
+      }
       reads.push({ limit: query.limit, offset: query.offset });
       return ordered.slice(query.offset, query.offset + query.limit);
     },
     reads: () => reads,
+    readsOutsideTransaction: () => outside.count,
   };
 }
 
@@ -82,7 +87,7 @@ function createHistory(seed) {
  */
 function createStore({ refuseWrite = false } = {}) {
   const stored = new Map();
-  const calls = { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0 };
+  const calls = { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0, replaceAll: 0 };
 
   const repository = {
     findMany: async (keys) => {
@@ -109,6 +114,16 @@ function createStore({ refuseWrite = false } = {}) {
         stored.set(stockKey(item), item);
       }
     },
+    replaceAll: async (batch) => {
+      calls.replaceAll += 1;
+      if (refuseWrite) {
+        throw new Error('an inconsistent history must not write stocks');
+      }
+      stored.clear();
+      for (const item of batch) {
+        stored.set(stockKey(item), item);
+      }
+    },
   };
 
   return {
@@ -126,14 +141,21 @@ function createStore({ refuseWrite = false } = {}) {
 
 function createUnitOfWork() {
   const work = { run: 0 };
+  let open = false;
 
   return {
     unitOfWork: {
       run: async (task) => {
         work.run += 1;
-        return task();
+        open = true;
+        try {
+          return await task();
+        } finally {
+          open = false;
+        }
       },
     },
+    isOpen: () => open,
     calls: () => work,
   };
 }
@@ -146,17 +168,53 @@ function rebuild(dependencies, query) {
   return StockRebuild.run(dependencies, query);
 }
 
-test('rebuilding an empty history writes nothing and reports zero movements', async () => {
+test('rebuilding an empty history clears the stored stocks and reports zero movements', async () => {
   const history = createHistory([]);
   const store = createStore();
   const unitOfWork = createUnitOfWork();
+  store.seed([new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 999 })]);
 
   const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
 
   assert.deepEqual(result, { movements: 0, stocks: [] });
-  assert.equal(store.calls.saveMany, 0);
+  // Reconstruir es reemplazar: un historial vacio deja el guardado vacio, no lo deja como estaba.
+  assert.equal(store.calls.replaceAll, 1);
+  assert.equal(unitOfWork.calls().run, 1);
   assert.equal(store.all().length, 0);
   assert.deepEqual(history.reads(), [{ limit: 100, offset: 0 }]);
+});
+
+test('rebuilding removes a stored stock the history does not produce', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 }),
+  ]);
+  const store = createStore();
+  store.seed([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 999 }),
+    new Stock({ articleId: 'ART-2', warehouseId: 'WH-1', quantity: 5 }),
+  ]);
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.equal(result.stocks.length, 1);
+  assert.deepEqual(
+    store.all().map((item) => [item.articleId.value, item.quantity.value]),
+    [['ART-1', 10]],
+  );
+});
+
+test('the history is read inside the unit of work, so the snapshot and the write are one instant', async () => {
+  const unitOfWork = createUnitOfWork();
+  const history = createHistory(
+    [movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 })],
+    { isTransactionOpen: unitOfWork.isOpen },
+  );
+  const store = createStore();
+
+  await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }), { pageSize: 1 });
+
+  assert.equal(history.readsOutsideTransaction(), 0);
 });
 
 test('rebuilding applies an inbound, an outbound, a transfer and a lot-carrying movement in order', async () => {
@@ -191,7 +249,7 @@ test('rebuilding applies an inbound, an outbound, a transfer and a lot-carrying 
     `${article}|${second}|none|3`,
   ]);
   assert.deepEqual(describeStocks(store.all()), describeStocks(result.stocks));
-  assert.equal(store.calls.saveMany, 1);
+  assert.equal(store.calls.replaceAll, 1);
 });
 
 test('rebuilding keeps two articles and two warehouses apart', async () => {
@@ -237,7 +295,7 @@ test('rebuilding replaces a drifted stock instead of adding to it', async () => 
 
   assert.deepEqual(describeStocks(result.stocks), [`${article}|${first}|none|10`]);
   assert.deepEqual(describeStocks(store.all()), [`${article}|${first}|none|10`]);
-  assert.deepEqual(store.calls, { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 1 });
+  assert.deepEqual(store.calls, { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0, replaceAll: 1 });
 });
 
 test('rebuilding a history that drives a stock below zero fails with the movement id and writes nothing', async () => {
@@ -266,9 +324,10 @@ test('rebuilding a history that drives a stock below zero fails with the movemen
         'the movement MOV-2 does not have the stock to cover it: insufficient stock: available 3, requested 5',
   );
 
-  assert.equal(store.calls.saveMany, 0);
+  assert.equal(store.calls.replaceAll, 0);
   assert.equal(store.all().length, 0);
-  assert.equal(unitOfWork.calls().run, 0);
+  // El historial se lee adentro de la transaccion, asi que la transaccion se abrio y murio sin escribir.
+  assert.equal(unitOfWork.calls().run, 1);
 });
 
 test('rebuilding the history reads it in pages until a page comes back short', async () => {
@@ -307,7 +366,7 @@ test('rebuilding with a page size that cannot be a page fails before reading the
   );
 
   assert.deepEqual(history.reads(), []);
-  assert.equal(store.calls.saveMany, 0);
+  assert.equal(store.calls.replaceAll, 0);
 });
 
 test('rebuilding the history after registering the movements reproduces the stored stocks', async () => {

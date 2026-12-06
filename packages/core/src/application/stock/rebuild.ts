@@ -46,57 +46,60 @@ export class StockRebuild {
    * Depende del orden que promete `MovementReader.list`: aplicar las paginas en ese orden es lo
    * mismo que aplicar la historia completa. Los efectos se aplican con `MovementRules.applyTo`, asi
    * que quien aumenta y quien disminuye lo sigue diciendo el dominio, no esta reconstruccion. Lee el
-   * historial fuera de la transaccion y escribe una sola vez, adentro, con un unico `saveMany`;
-   * un historial vacio no escribe nada.
+   * historial y reemplaza el guardado adentro de la misma transaccion: leer afuera y escribir despues
+   * perderia el movimiento que entra en el medio. El adaptador tiene que dar el aislamiento que eso
+   * exige (snapshot de lectura o bloqueo).
    */
   static async run(
     deps: StockRebuildDependencies,
     query?: { readonly pageSize?: number },
   ): Promise<StockRebuildResult> {
     const pageSize = PaginationRules.limit(query?.pageSize ?? PaginationRules.MAX_LIMIT);
-    const rebuilt = new Map<string, Stock>();
-    let movements = 0;
-    let offset = 0;
 
-    for (;;) {
-      const page = await deps.movements.list({ limit: pageSize, offset });
+    // Todo adentro de una transaccion: el historial que se lee y la existencia que se escribe tienen
+    // que ser el mismo instante. Leer afuera y escribir despues pierde el movimiento que entro en el
+    // medio, y el adaptador necesita un aislamiento que lo garantice (snapshot o bloqueo).
+    return deps.unitOfWork.run<StockRebuildResult>(async () => {
+      const rebuilt = new Map<string, Stock>();
+      let movements = 0;
+      let offset = 0;
 
-      for (const movement of page) {
-        movements += 1;
+      for (;;) {
+        const page = await deps.movements.list({ limit: pageSize, offset });
 
-        for (const effect of movement.effects) {
-          const key = identity(movement.articleId, effect);
-          const current =
-            rebuilt.get(key) ?? Stock.zero(movement.articleId, effect.warehouseId, effect.lotId);
+        for (const movement of page) {
+          movements += 1;
 
-          try {
-            rebuilt.set(key, MovementRules.applyTo(effect, current, movement.quantity));
-          } catch (error) {
-            if (error instanceof StockError && error.name === 'InsufficientStockError') {
-              throw StockRebuildError.inconsistentHistory(movement.id, error);
+          for (const effect of movement.effects) {
+            const key = identity(movement.articleId, effect);
+            const current =
+              rebuilt.get(key) ?? Stock.zero(movement.articleId, effect.warehouseId, effect.lotId);
+
+            try {
+              rebuilt.set(key, MovementRules.applyTo(effect, current, movement.quantity));
+            } catch (error) {
+              if (error instanceof StockError && error.name === 'InsufficientStockError') {
+                throw StockRebuildError.inconsistentHistory(movement.id, error);
+              }
+
+              throw error;
             }
-
-            throw error;
           }
         }
+
+        if (page.length < pageSize) {
+          break;
+        }
+
+        offset += page.length;
       }
 
-      if (page.length < pageSize) {
-        break;
-      }
+      const stocks = [...rebuilt.values()];
 
-      offset += page.length;
-    }
+      // Reconstruir es reemplazar: lo que el historial no produce no existe, historial vacio incluido.
+      await deps.stocks.replaceAll(stocks);
 
-    const stocks = [...rebuilt.values()];
-
-    // Un historial vacio no abre la transaccion: no hay nada que escribir.
-    if (stocks.length > 0) {
-      await deps.unitOfWork.run(async () => {
-        await deps.stocks.saveMany(stocks);
-      });
-    }
-
-    return { movements, stocks };
+      return { movements, stocks };
+    });
   }
 }

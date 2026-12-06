@@ -100,6 +100,10 @@ function createStockRepository(initial = []) {
           stock.warehouseId.value === warehouseId.value,
       ),
     saveMany: write,
+    replaceAll: async (batch) => {
+      stocks.clear();
+      await write(batch);
+    },
     seedStocks: write,
   };
 }

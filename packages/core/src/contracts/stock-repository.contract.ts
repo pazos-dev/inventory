@@ -119,6 +119,33 @@ export function stockRepositoryContract({
     equal(withoutLot.length, 0);
   });
 
+  test('stock repository replaces the stored stocks with the batch it is given', async () => {
+    const repository = await createRepository();
+    await seed(repository, [stock(article, first, null, 5), stock(article, second, null, 7)]);
+
+    await repository.replaceAll([stock(article, first, lot, 11)]);
+    const kept = await repository.findMany([
+      key(article, first, null),
+      key(article, first, lot),
+      key(article, second, null),
+    ]);
+
+    // Lo que no estaba en el lote deja de existir: reemplazar no es escribir encima.
+    equal(kept.length, 1);
+    equal(kept[0]?.lotId?.value, lot.value);
+    equal(kept[0]?.quantity.value, 11);
+  });
+
+  test('stock repository empties the store when it replaces with nothing', async () => {
+    const repository = await createRepository();
+    await seed(repository, [stock(article, first, null, 5)]);
+
+    await repository.replaceAll([]);
+    const found = await repository.findMany([key(article, first, null)]);
+
+    equal(found.length, 0);
+  });
+
   test('stock repository persists a whole batch', async () => {
     const repository = await createRepository();
 

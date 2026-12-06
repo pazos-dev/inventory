@@ -46,4 +46,12 @@ export interface StockReader {
  */
 export interface StockRepository extends StockReader {
   saveMany(stocks: readonly Stock[]): Promise<void>;
+
+  /**
+   * La existencia guardada queda exactamente como este lote: lo que no esta, no existe.
+   *
+   * `saveMany` escribe lo que recibe y deja el resto como estaba; `replaceAll` es la unica forma de
+   * hacer que el guardado y el historial digan lo mismo, asi que la reconstruccion la necesita.
+   */
+  replaceAll(stocks: readonly Stock[]): Promise<void>;
 }

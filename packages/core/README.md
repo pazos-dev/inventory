@@ -207,7 +207,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden documentado** —`occurredAt` ascendente con el id como desempate, estable entre llamadas—, que es el que necesita la reconstrucción para componer la historia completa página a página. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)` y `findByArticleAndWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByArticleAndWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
-| `StockRepository` | `saveMany(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; quien solo consulta recibe el lector y no puede escribir. |
+| `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
 | `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
@@ -335,9 +335,14 @@ produce. Correrla dos veces da el mismo resultado.
 | Paso | Qué hace |
 | --- | --- |
 | 1 | Normaliza `pageSize` con `PaginationRules` —entero entre 1 y 100, por defecto 100—; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
-| 2 | Pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
+| 2 | Abre `unitOfWork.run` y **adentro** pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
 | 3 | Aplica cada efecto con `MovementRules.applyTo` sobre la existencia de esa clave —artículo + almacén + lote—, arrancando de `Stock.zero` cuando la clave todavía no apareció. Quién suma y quién resta lo sigue diciendo el dominio, no la reconstrucción. |
-| 4 | Dentro de `unitOfWork.run`, escribe todo con **un solo** `saveMany`. Un historial vacío no escribe nada y devuelve `{ movements: 0, stocks: [] }`. |
+| 4 | En la misma transacción reemplaza todo con `stocks.replaceAll(stocks)` —un solo viaje—: lo que el historial no produce deja de existir, historial vacío incluido. |
+
+**Leer adentro de la transacción no es un detalle.** Si el historial se leyera afuera y se escribiera
+después, un movimiento registrado en el medio quedaría fuera de la reconstrucción y el guardado
+viejo lo pisaría. El adaptador tiene que dar el aislamiento que eso exige: snapshot de lectura
+(`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial mientras dura la reconstrucción.
 
 **Depende del orden del puerto.** `MovementReader.list` promete `occurredAt` ascendente con el id como
 desempate, estable entre llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la
