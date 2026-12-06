@@ -376,9 +376,9 @@ contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte 
 vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
 elementos —el del movimiento acepta otra lista, que es como el caso del orden siembra su propia
 historia—, y el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas
-las existencias que los casos leen. La unidad de trabajo acepta además `requests`, que devuelve las
-peticiones recibidas por `run`: con ese gancho la suite verifica que la petición de aislamiento del
-llamador llega hasta el motor.
+las existencias que los casos leen. La unidad de trabajo acepta además `requests` —**obligatorio**—, que
+devuelve las peticiones recibidas por `run`: con ese gancho la suite verifica que la petición de
+aislamiento del llamador llega hasta el motor, y un adaptador que la descarte falla el contrato.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';

@@ -6,10 +6,12 @@ import type { UnitOfWork, UnitOfWorkRequest } from '../application/movement/inde
 export interface UnitOfWorkContractFactory {
   readonly createUnitOfWork: () => UnitOfWork | Promise<UnitOfWork>;
   /**
-   * Las peticiones que el adaptador recibio en `run`. Un adaptador que las expone declara que puede
-   * observarlas, y entonces la suite exige que la peticion del llamador llegue hasta el motor.
+   * Las peticiones que el adaptador recibio en `run`, en orden.
+   *
+   * Es obligatorio: la reconstruccion pide `{ isolation: 'snapshot' }` y un adaptador que descarte
+   * esa peticion tiene que fallar el contrato, no esquivarlo dejando el gancho ausente.
    */
-  readonly requests?: () => readonly UnitOfWorkRequest[];
+  readonly requests: () => readonly UnitOfWorkRequest[];
 }
 
 export function unitOfWorkContract({
@@ -50,17 +52,15 @@ export function unitOfWorkContract({
     ok(finished);
   });
 
-  if (requests !== undefined) {
-    test('unit of work reaches the adapter with the request the caller passes', async () => {
-      const unitOfWork = await createUnitOfWork();
-      const request: UnitOfWorkRequest = { isolation: 'snapshot' };
+  test('unit of work reaches the adapter with the request the caller passes', async () => {
+    const unitOfWork = await createUnitOfWork();
+    const request: UnitOfWorkRequest = { isolation: 'snapshot' };
 
-      await unitOfWork.run(async () => undefined, request);
+    await unitOfWork.run(async () => undefined, request);
 
-      const received = requests();
-      deepEqual(received[received.length - 1], request);
-    });
-  }
+    const received = requests();
+    deepEqual(received[received.length - 1], request);
+  });
 }
 
 /** El limite de la transaccion no se ve por el puerto: lo unico observable es el valor o el fallo. */
