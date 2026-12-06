@@ -43,7 +43,7 @@ export class StockRebuild {
    * historial produce—. Lo unico que la detiene es un historial incoherente, y ahi falla con el
    * movimiento que la rompio.
    *
-   * Depende del orden que promete `MovementReader.list`: aplicar las paginas en ese orden es lo
+   * Depende del orden de registro que promete `MovementReader.list`: aplicar las paginas en ese orden es lo
    * mismo que aplicar la historia completa. Los efectos se aplican con `MovementRules.applyTo`, asi
    * que quien aumenta y quien disminuye lo sigue diciendo el dominio, no esta reconstruccion. Lee el
    * historial y reemplaza el guardado adentro de la misma transaccion: leer afuera y escribir despues

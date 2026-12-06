@@ -204,7 +204,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | Puerto | Contrato |
 | --- | --- |
 | `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
-| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden documentado** —`occurredAt` ascendente con el id como desempate, estable entre llamadas—, que es el que necesita la reconstrucción para componer la historia completa página a página. |
+| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)` y `findByArticleAndWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByArticleAndWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
 | `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
@@ -344,9 +344,11 @@ después, un movimiento registrado en el medio quedaría fuera de la reconstrucc
 viejo lo pisaría. El adaptador tiene que dar el aislamiento que eso exige: snapshot de lectura
 (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial mientras dura la reconstrucción.
 
-**Depende del orden del puerto.** `MovementReader.list` promete `occurredAt` ascendente con el id como
-desempate, estable entre llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la
-historia completa, así que el orden es parte del contrato y tiene su caso en la suite del puerto.
+**Depende del orden del puerto.** `MovementReader.list` promete el **orden de registro**, estable entre
+llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la historia completa, así que el
+orden es parte del contrato y tiene su caso en la suite del puerto. Ordenar por `occurredAt` no sirve:
+dos hechos pueden compartir la fecha del negocio, y reproducir la salida antes que la entrada que la
+hizo posible declararía corrupto un inventario válido.
 
 **Un historial incoherente no se tapa.** Si un movimiento saca más de lo que el historial acumuló
 hasta ahí —datos corruptos, no un saldo negativo válido—, falla con `InconsistentStockHistoryError` y

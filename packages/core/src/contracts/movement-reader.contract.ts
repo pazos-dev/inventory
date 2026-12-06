@@ -82,12 +82,14 @@ export function movementReaderContract({ createReader, seed }: MovementReaderCon
     equal(onlyOne.length, 1);
   });
 
-  test('movement reader lists in occurredAt order with the id breaking ties', async () => {
+  test('movement reader lists in the order the movements were recorded', async () => {
     const at = (iso: string): Date => new Date(iso);
+
+    // La fecha del negocio esta desordenada a proposito: el orden de la historia es el de registro.
     const history = [
       sampleMovement('MOV-C', 1, at('2026-02-01T00:00:00.000Z')),
-      sampleMovement('MOV-A', 1, at('2026-01-01T00:00:00.000Z')),
-      sampleMovement('MOV-E', 1, at('2026-03-01T00:00:00.000Z')),
+      sampleMovement('MOV-A', 1, at('2026-03-01T00:00:00.000Z')),
+      sampleMovement('MOV-E', 1, at('2026-01-01T00:00:00.000Z')),
       sampleMovement('MOV-D', 1, at('2026-02-01T00:00:00.000Z')),
       sampleMovement('MOV-B', 1, at('2026-01-01T00:00:00.000Z')),
     ];
@@ -96,7 +98,7 @@ export function movementReaderContract({ createReader, seed }: MovementReaderCon
     const listed = await reader.list(page(history.length, 0));
     const sequence = listed.map((movement) => movement.id.value).join('|');
 
-    equal(sequence, 'MOV-A|MOV-B|MOV-C|MOV-D|MOV-E');
+    equal(sequence, 'MOV-C|MOV-A|MOV-E|MOV-D|MOV-B');
 
     // Dos paginas consecutivas componen la misma secuencia que una sola: el orden es estable.
     const firstPage = await reader.list(page(2, 0));

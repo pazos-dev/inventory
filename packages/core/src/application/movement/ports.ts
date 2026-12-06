@@ -28,10 +28,14 @@ export interface MovementReader {
   findById(id: MovementId): Promise<Movement | null>;
 
   /**
-   * Una pagina del historial, del hecho mas viejo al mas nuevo: `occurredAt` ascendente y el id como
-   * desempate, de menor a mayor.
+   * Una pagina del historial **en el orden en que los hechos se registraron**, del primero al ultimo.
    *
-   * El orden es parte del contrato porque reconstruir la existencia es aplicar los efectos en ese
+   * El orden de reproduccion es el de registro, no el de `occurredAt`: la fecha es tiempo del negocio
+   * y dos hechos pueden compartirla, asi que ordenar por fecha puede aplicar una salida antes que la
+   * entrada que la hizo posible y declarar corrupto un inventario valido. `occurredAt` sigue siendo
+   * dato del hecho, no su lugar en la historia.
+   *
+   * Ese orden es parte del contrato porque reconstruir la existencia es aplicar los efectos en ese
    * orden: dos paginas consecutivas componen la misma secuencia que una sola, y la misma consulta
    * repetida devuelve la misma secuencia. Hasta `limit` movimientos: el caso de uso pide `limit + 1`
    * y recorta.

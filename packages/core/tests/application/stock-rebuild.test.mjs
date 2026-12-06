@@ -34,19 +34,6 @@ function describeStocks(items) {
     .sort();
 }
 
-function byOccurredAtThenId(left, right) {
-  const byDate = left.occurredAt.getTime() - right.occurredAt.getTime();
-  if (byDate !== 0) {
-    return byDate;
-  }
-
-  if (left.id.value === right.id.value) {
-    return 0;
-  }
-
-  return left.id.value < right.id.value ? -1 : 1;
-}
-
 /** Movimiento del historial; el default es una entrada de una unidad al primer almacen. */
 function movementOf(id, occurredAt, changes = {}) {
   return new Movement({
@@ -63,7 +50,8 @@ function movementOf(id, occurredAt, changes = {}) {
 
 /** Historial de solo lectura que respeta el orden del puerto y cuenta cada pagina pedida. */
 function createHistory(seed, { isTransactionOpen = () => true } = {}) {
-  const ordered = [...seed].sort(byOccurredAtThenId);
+  // El historial llega en orden de registro: eso es lo que el puerto promete.
+  const ordered = [...seed];
   const reads = [];
   const outside = { count: 0 };
 
@@ -479,9 +467,7 @@ function createLedger() {
     },
     findById: async (id) => movements.get(id.value) ?? null,
     list: async (query) =>
-      [...movements.values()]
-        .sort(byOccurredAtThenId)
-        .slice(query.offset, query.offset + query.limit),
+      [...movements.values()].slice(query.offset, query.offset + query.limit),
   };
 
   const stockStore = {
@@ -510,3 +496,21 @@ function createLedger() {
     all: () => [...stocks.values()],
   };
 }
+
+test('the replay follows the recording order, so a tie on the business date cannot invert the balance', async () => {
+  const at = new Date('2026-05-01T09:00:00.000Z');
+  // Misma fecha del negocio: primero se registra la compra, despues la venta. El id de la venta
+  // ordena antes alfabeticamente, asi que ordenar por fecha + id invertiria la historia.
+  const history = createHistory([
+    movementOf('ZPURCHASE', at, { quantity: 10 }),
+    movementOf('ASALE', at, { reason: 'sale', originWarehouseId: first, destinationWarehouseId: null, quantity: 4 }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.equal(result.movements, 2);
+  assert.equal(store.all().length, 1);
+  assert.equal(store.all()[0].quantity.value, 6);
+});
