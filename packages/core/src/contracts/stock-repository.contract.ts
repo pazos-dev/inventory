@@ -1,4 +1,4 @@
-import { equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { StockKey, StockRepository } from '../application/stock/index.js';
@@ -90,9 +90,19 @@ export function stockRepositoryContract({
 
     equal(pair.length, 1);
     equal(pair[0]?.warehouseId.value, first.value);
-    // Sin almacen la lectura cruza los dos del articulo y no trae el de al lado.
-    equal(everywhere.length, 2);
-    equal(new Set(everywhere.map((saved) => saved.warehouseId.value)).size, 2);
+    // Sin almacen la lectura cruza los dos del articulo y no trae el de al lado: set exacto.
+    deepEqual(
+      everywhere
+        .map(
+          (saved) =>
+            `${saved.articleId.value}|${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.quantity.value}`,
+        )
+        .sort(),
+      [
+        `${article.value}|${first.value}|none|5`,
+        `${article.value}|${second.value}|${lot.value}|7`,
+      ].sort(),
+    );
     equal(nothing.length, 0);
   });
 

@@ -337,7 +337,7 @@ no puede escribir ni por accidente.
 | --- | --- | --- | --- |
 | `StockQueries.get` | `(reader, { articleId, warehouseId, lotId? })` | 1 (`findMany`) | La existencia de ese lote, o `null` si no existe. |
 | `StockQueries.list` | `(reader, { articleId, warehouseId? })` | 1 (`findByArticle`) | Las existencias del artículo, una por lote, la que no tiene lote incluida: con almacén solo las de ese par, sin almacén las de todos sus almacenes. |
-| `StockQueries.total` | `(reader, { articleId, warehouseId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio, así que las dos respuestas no pueden divergir. |
+| `StockQueries.total` | `(reader, { articleId, warehouseId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio: `total` hace **su** lectura y suma esos mismos lotes. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
 
 ```ts
 const everyWarehouse = await StockQueries.list(reader, { articleId: 'ART-1' });

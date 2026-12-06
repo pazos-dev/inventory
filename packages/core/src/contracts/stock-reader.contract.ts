@@ -1,4 +1,4 @@
-import { equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { StockKey, StockReader, StockRepository } from '../application/stock/index.js';
@@ -129,10 +129,21 @@ export function stockReaderContract({
 
     const found = await reader.findByArticle(article);
 
-    // Los dos almacenes del articulo, y el articulo de al lado afuera.
-    equal(found.length, 4);
-    ok(found.every((saved) => saved.articleId.value === article.value));
-    equal(new Set(found.map((saved) => saved.warehouseId.value)).size, 2);
+    // Los dos almacenes del articulo con sus lotes y cantidades, y el articulo de al lado afuera.
+    deepEqual(
+      found
+        .map(
+          (saved) =>
+            `${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.quantity.value}`,
+        )
+        .sort(),
+      [
+        `${first.value}|none|5`,
+        `${first.value}|${lot.value}|7`,
+        `${second.value}|${lot.value}|11`,
+        `${second.value}|${otherLot.value}|13`,
+      ].sort(),
+    );
   });
 
   test('stock reader answers an empty list for an article that has nothing in any warehouse', async () => {
