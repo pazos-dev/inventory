@@ -1,0 +1,453 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  ApplicationError,
+  Movement,
+  MovementCommands,
+  PaginationError,
+  Stock,
+  StockError,
+  StockRebuild,
+} from '../../dist/index.js';
+
+const article = 'ART-1';
+const otherArticle = 'ART-2';
+const first = 'WH-1';
+const second = 'WH-2';
+const lot = 'LOT-1';
+
+function stock(articleId, warehouseId, lotId, quantity) {
+  return new Stock({ articleId, warehouseId, lotId, quantity });
+}
+
+function stockKey(item) {
+  return JSON.stringify([item.articleId.value, item.warehouseId.value, item.lotId?.value ?? null]);
+}
+
+function describeStocks(items) {
+  return items
+    .map(
+      (item) =>
+        `${item.articleId.value}|${item.warehouseId.value}|${item.lotId?.value ?? 'none'}|${item.quantity.value}`,
+    )
+    .sort();
+}
+
+function byOccurredAtThenId(left, right) {
+  const byDate = left.occurredAt.getTime() - right.occurredAt.getTime();
+  if (byDate !== 0) {
+    return byDate;
+  }
+
+  if (left.id.value === right.id.value) {
+    return 0;
+  }
+
+  return left.id.value < right.id.value ? -1 : 1;
+}
+
+/** Movimiento del historial; el default es una entrada de una unidad al primer almacen. */
+function movementOf(id, occurredAt, changes = {}) {
+  return new Movement({
+    id,
+    articleId: article,
+    reason: 'purchase',
+    originWarehouseId: null,
+    destinationWarehouseId: first,
+    quantity: 1,
+    occurredAt,
+    ...changes,
+  });
+}
+
+/** Historial de solo lectura que respeta el orden del puerto y cuenta cada pagina pedida. */
+function createHistory(seed) {
+  const ordered = [...seed].sort(byOccurredAtThenId);
+  const reads = [];
+
+  return {
+    findById: async (id) => ordered.find((item) => item.id.equals(id)) ?? null,
+    list: async (query) => {
+      reads.push({ limit: query.limit, offset: query.offset });
+      return ordered.slice(query.offset, query.offset + query.limit);
+    },
+    reads: () => reads,
+  };
+}
+
+/**
+ * Doble del repositorio de existencias. `refuseWrite` frena cualquier `saveMany`: un historial
+ * incoherente no puede dejar media reconstruccion escrita.
+ */
+function createStore({ refuseWrite = false } = {}) {
+  const stored = new Map();
+  const calls = { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0 };
+
+  const repository = {
+    findMany: async (keys) => {
+      calls.findMany += 1;
+      return keys.flatMap(({ articleId, warehouseId, lotId }) => {
+        const found = stored.get(
+          JSON.stringify([articleId.value, warehouseId.value, lotId?.value ?? null]),
+        );
+        return found === undefined ? [] : [found];
+      });
+    },
+    findByArticleAndWarehouse: async (articleId, warehouseId) => {
+      calls.findByArticleAndWarehouse += 1;
+      return [...stored.values()].filter(
+        (item) => item.articleId.equals(articleId) && item.warehouseId.equals(warehouseId),
+      );
+    },
+    saveMany: async (batch) => {
+      calls.saveMany += 1;
+      if (refuseWrite) {
+        throw new Error('an inconsistent history must not write stocks');
+      }
+      for (const item of batch) {
+        stored.set(stockKey(item), item);
+      }
+    },
+  };
+
+  return {
+    repository,
+    calls,
+    /** Existencia ya guardada, para probar que la reconstruccion no se apoya en ella. */
+    seed: (items) => {
+      for (const item of items) {
+        stored.set(stockKey(item), item);
+      }
+    },
+    all: () => [...stored.values()],
+  };
+}
+
+function createUnitOfWork() {
+  const work = { run: 0 };
+
+  return {
+    unitOfWork: {
+      run: async (task) => {
+        work.run += 1;
+        return task();
+      },
+    },
+    calls: () => work,
+  };
+}
+
+function rebuildDeps({ history, store, unitOfWork }) {
+  return { movements: history, stocks: store.repository, unitOfWork };
+}
+
+function rebuild(dependencies, query) {
+  return StockRebuild.run(dependencies, query);
+}
+
+test('rebuilding an empty history writes nothing and reports zero movements', async () => {
+  const history = createHistory([]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.deepEqual(result, { movements: 0, stocks: [] });
+  assert.equal(store.calls.saveMany, 0);
+  assert.equal(store.all().length, 0);
+  assert.deepEqual(history.reads(), [{ limit: 100, offset: 0 }]);
+});
+
+test('rebuilding applies an inbound, an outbound, a transfer and a lot-carrying movement in order', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 }),
+    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), {
+      reason: 'sale',
+      originWarehouseId: first,
+      destinationWarehouseId: null,
+      quantity: 4,
+    }),
+    movementOf('MOV-3', new Date('2026-01-03T00:00:00.000Z'), {
+      reason: 'adjustment',
+      originWarehouseId: first,
+      destinationWarehouseId: second,
+      quantity: 3,
+    }),
+    movementOf('MOV-4', new Date('2026-01-04T00:00:00.000Z'), {
+      destinationLotId: lot,
+      quantity: 6,
+    }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.equal(result.movements, 4);
+  assert.deepEqual(describeStocks(result.stocks), [
+    `${article}|${first}|${lot}|6`,
+    `${article}|${first}|none|3`,
+    `${article}|${second}|none|3`,
+  ]);
+  assert.deepEqual(describeStocks(store.all()), describeStocks(result.stocks));
+  assert.equal(store.calls.saveMany, 1);
+});
+
+test('rebuilding keeps two articles and two warehouses apart', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 5 }),
+    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), {
+      destinationWarehouseId: second,
+      quantity: 7,
+    }),
+    movementOf('MOV-3', new Date('2026-01-03T00:00:00.000Z'), {
+      articleId: otherArticle,
+      quantity: 11,
+    }),
+    movementOf('MOV-4', new Date('2026-01-04T00:00:00.000Z'), {
+      articleId: otherArticle,
+      destinationWarehouseId: second,
+      quantity: 13,
+    }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.equal(result.stocks.length, 4);
+  assert.deepEqual(describeStocks(result.stocks), [
+    `${article}|${first}|none|5`,
+    `${article}|${second}|none|7`,
+    `${otherArticle}|${first}|none|11`,
+    `${otherArticle}|${second}|none|13`,
+  ]);
+});
+
+test('rebuilding replaces a drifted stock instead of adding to it', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+  store.seed([stock(article, first, null, 999)]);
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.deepEqual(describeStocks(result.stocks), [`${article}|${first}|none|10`]);
+  assert.deepEqual(describeStocks(store.all()), [`${article}|${first}|none|10`]);
+  assert.deepEqual(store.calls, { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 1 });
+});
+
+test('rebuilding a history that drives a stock below zero fails with the movement id and writes nothing', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 3 }),
+    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), {
+      reason: 'sale',
+      originWarehouseId: first,
+      destinationWarehouseId: null,
+      quantity: 5,
+    }),
+  ]);
+  const store = createStore({ refuseWrite: true });
+  const unitOfWork = createUnitOfWork();
+
+  await assert.rejects(
+    () => rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork })),
+    (error) =>
+      error instanceof ApplicationError &&
+      error.name === 'InconsistentStockHistoryError' &&
+      error.movementId.value === 'MOV-2' &&
+      error.cause instanceof StockError &&
+      error.cause.name === 'InsufficientStockError' &&
+      error.cause.message === 'insufficient stock: available 3, requested 5' &&
+      error.message ===
+        'the movement MOV-2 does not have the stock to cover it: insufficient stock: available 3, requested 5',
+  );
+
+  assert.equal(store.calls.saveMany, 0);
+  assert.equal(store.all().length, 0);
+  assert.equal(unitOfWork.calls().run, 0);
+});
+
+test('rebuilding the history reads it in pages until a page comes back short', async () => {
+  const history = createHistory(
+    [1, 2, 3, 4, 5].map((day) =>
+      movementOf(`MOV-${day}`, new Date(`2026-01-0${day}T00:00:00.000Z`)),
+    ),
+  );
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }), {
+    pageSize: 2,
+  });
+
+  assert.equal(result.movements, 5);
+  assert.deepEqual(history.reads(), [
+    { limit: 2, offset: 0 },
+    { limit: 2, offset: 2 },
+    { limit: 2, offset: 4 },
+  ]);
+  assert.deepEqual(describeStocks(result.stocks), [`${article}|${first}|none|5`]);
+});
+
+test('rebuilding with a page size that cannot be a page fails before reading the history', async () => {
+  const history = createHistory([]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  await assert.rejects(
+    () => rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }), { pageSize: 0 }),
+    (error) =>
+      error instanceof PaginationError &&
+      error.name === 'InvalidPageLimitError' &&
+      error.message === 'limit must be an integer between 1 and 100',
+  );
+
+  assert.deepEqual(history.reads(), []);
+  assert.equal(store.calls.saveMany, 0);
+});
+
+test('rebuilding the history after registering the movements reproduces the stored stocks', async () => {
+  const occurred = (day) => new Date(`2026-01-0${day}T00:00:00.000Z`);
+
+  const inbound = {
+    id: 'MOV-1',
+    articleId: article,
+    reason: 'purchase',
+    originWarehouseId: null,
+    destinationWarehouseId: first,
+    quantity: 10,
+    occurredAt: occurred(2),
+  };
+  const outbound = {
+    id: 'MOV-2',
+    articleId: article,
+    reason: 'sale',
+    originWarehouseId: first,
+    destinationWarehouseId: null,
+    quantity: 4,
+    occurredAt: occurred(3),
+  };
+  const transfer = {
+    id: 'MOV-3',
+    articleId: article,
+    reason: 'adjustment',
+    originWarehouseId: first,
+    destinationWarehouseId: second,
+    quantity: 3,
+    occurredAt: occurred(4),
+  };
+  const withLot = {
+    id: 'MOV-4',
+    articleId: otherArticle,
+    reason: 'purchase',
+    originWarehouseId: null,
+    destinationWarehouseId: first,
+    destinationLotId: lot,
+    quantity: 6,
+    occurredAt: occurred(5),
+  };
+  // El hecho mas viejo se registra ultimo: la reconstruccion reordena por `occurredAt`, no por alta.
+  const older = {
+    id: 'MOV-5',
+    articleId: article,
+    reason: 'purchase',
+    originWarehouseId: null,
+    destinationWarehouseId: first,
+    quantity: 5,
+    occurredAt: occurred(1),
+  };
+
+  const ledger = createLedger();
+  const articles = {
+    describe: async (id) => ({ exists: true, lotPolicy: id.value === otherArticle ? 'required' : 'none' }),
+  };
+
+  for (const dto of [inbound, outbound, older, transfer, withLot]) {
+    await MovementCommands.register(
+      {
+        movements: ledger.movements,
+        stocks: ledger.stocks,
+        articles,
+        unitOfWork: ledger.unitOfWork,
+      },
+      dto,
+    );
+  }
+
+  assert.deepEqual(describeStocks(ledger.all()), [
+    `${article}|${first}|none|8`,
+    `${article}|${second}|none|3`,
+    `${otherArticle}|${first}|${lot}|6`,
+  ]);
+
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild({
+    movements: ledger.movements,
+    stocks: store.repository,
+    unitOfWork: unitOfWork.unitOfWork,
+  });
+
+  assert.equal(result.movements, 5);
+  assert.deepEqual(describeStocks(result.stocks), [
+    `${article}|${first}|none|8`,
+    `${article}|${second}|none|3`,
+    `${otherArticle}|${first}|${lot}|6`,
+  ]);
+  assert.deepEqual(describeStocks(result.stocks), describeStocks(ledger.all()));
+  assert.deepEqual(describeStocks(store.all()), describeStocks(ledger.all()));
+});
+
+/** Un libro en memoria con historial, existencias y la transaccion que los contiene. */
+function createLedger() {
+  const movements = new Map();
+  const stocks = new Map();
+
+  const movementStore = {
+    insert: async (item) => {
+      const stored = movements.get(item.id.value);
+      if (stored !== undefined) {
+        return { status: 'alreadyRecorded', movement: stored };
+      }
+
+      movements.set(item.id.value, item);
+      return { status: 'inserted' };
+    },
+    findById: async (id) => movements.get(id.value) ?? null,
+    list: async (query) =>
+      [...movements.values()]
+        .sort(byOccurredAtThenId)
+        .slice(query.offset, query.offset + query.limit),
+  };
+
+  const stockStore = {
+    findMany: async (keys) =>
+      keys.flatMap(({ articleId, warehouseId, lotId }) => {
+        const found = stocks.get(
+          JSON.stringify([articleId.value, warehouseId.value, lotId?.value ?? null]),
+        );
+        return found === undefined ? [] : [found];
+      }),
+    findByArticleAndWarehouse: async (articleId, warehouseId) =>
+      [...stocks.values()].filter(
+        (item) => item.articleId.equals(articleId) && item.warehouseId.equals(warehouseId),
+      ),
+    saveMany: async (batch) => {
+      for (const item of batch) {
+        stocks.set(stockKey(item), item);
+      }
+    },
+  };
+
+  return {
+    movements: movementStore,
+    stocks: stockStore,
+    unitOfWork: { run: async (task) => task() },
+    all: () => [...stocks.values()],
+  };
+}

@@ -5,13 +5,21 @@ import type { PageQuery } from '../application/shared/index.js';
 import type { MovementReader } from '../application/movement/index.js';
 import { Movement } from '../domain/movement/index.js';
 
-/** `seed` trae exactamente tres movimientos y en un orden estable: los casos piden paginas de a dos. */
+/**
+ * `seed` trae exactamente tres movimientos: los casos piden paginas de a dos.
+ *
+ * `createReader` sin argumentos siembra `seed`; con una lista, guarda esa lista en vez de la de la
+ * fabrica. Es la unica forma de que el caso del orden siembre sus propios movimientos sin que la
+ * fabrica tenga que adivinar la historia que el caso necesita.
+ */
 export interface MovementReaderContractFactory {
-  readonly createReader: () => MovementReader | Promise<MovementReader>;
+  readonly createReader: (seed?: readonly Movement[]) => MovementReader | Promise<MovementReader>;
   readonly seed: readonly Movement[];
 }
 
-function sampleMovement(id: string, quantity: number): Movement {
+const JANUARY = new Date('2026-01-15T10:00:00.000Z');
+
+function sampleMovement(id: string, quantity: number, occurredAt: Date = JANUARY): Movement {
   return new Movement({
     id,
     articleId: 'ART-1',
@@ -19,7 +27,7 @@ function sampleMovement(id: string, quantity: number): Movement {
     originWarehouseId: null,
     destinationWarehouseId: 'WH-1',
     quantity,
-    occurredAt: new Date('2026-01-15T10:00:00.000Z'),
+    occurredAt,
   });
 }
 
@@ -72,5 +80,29 @@ export function movementReaderContract({ createReader, seed }: MovementReaderCon
     const onlyOne = await reader.list(page(1, 0));
 
     equal(onlyOne.length, 1);
+  });
+
+  test('movement reader lists in occurredAt order with the id breaking ties', async () => {
+    const at = (iso: string): Date => new Date(iso);
+    const history = [
+      sampleMovement('MOV-C', 1, at('2026-02-01T00:00:00.000Z')),
+      sampleMovement('MOV-A', 1, at('2026-01-01T00:00:00.000Z')),
+      sampleMovement('MOV-E', 1, at('2026-03-01T00:00:00.000Z')),
+      sampleMovement('MOV-D', 1, at('2026-02-01T00:00:00.000Z')),
+      sampleMovement('MOV-B', 1, at('2026-01-01T00:00:00.000Z')),
+    ];
+    const reader = await createReader(history);
+
+    const listed = await reader.list(page(history.length, 0));
+    const sequence = listed.map((movement) => movement.id.value).join('|');
+
+    equal(sequence, 'MOV-A|MOV-B|MOV-C|MOV-D|MOV-E');
+
+    // Dos paginas consecutivas componen la misma secuencia que una sola: el orden es estable.
+    const firstPage = await reader.list(page(2, 0));
+    const secondPage = await reader.list(page(2, 2));
+    const thirdPage = await reader.list(page(2, 4));
+
+    equal([...firstPage, ...secondPage, ...thirdPage].map((m) => m.id.value).join('|'), sequence);
   });
 }

@@ -105,7 +105,8 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 ├── StockError                 → InsufficientStockError
 ├── LotIdError                 → InvalidLotIdError
 └── ApplicationError           casos de uso, también error de negocio
-    └── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
+    ├── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
+    └── StockRebuildError      → InconsistentStockHistoryError
 ```
 
 ```ts
@@ -196,12 +197,14 @@ donde el hecho del historial y la existencia que lo refleja se escriben juntos, 
 que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
 borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
 `StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
-un movimiento, nunca a mano.
+un movimiento, nunca a mano. `StockRebuild` no es un comando de negocio sino una operación de
+mantenimiento (§Reconstruir la existencia desde el historial): recalcula la existencia desde el
+historial que ya existe, así que tampoco la edita a mano.
 
 | Puerto | Contrato |
 | --- | --- |
 | `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
-| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial. |
+| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden documentado** —`occurredAt` ascendente con el id como desempate, estable entre llamadas—, que es el que necesita la reconstrucción para componer la historia completa página a página. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)` y `findByArticleAndWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByArticleAndWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
 | `StockRepository` | `saveMany(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; quien solo consulta recibe el lector y no puede escribir. |
@@ -310,6 +313,41 @@ almacén —las existencias de cada lote y la que no tiene lote— sin ordenar, 
 garantizar ninguna secuencia. Si hace falta un orden o una página, es otra operación con un puerto
 que lo declare.
 
+### Reconstruir la existencia desde el historial
+
+`StockRebuild.run(deps, { pageSize? })` recalcula las existencias desde cero aplicando el historial
+entero. La existencia es la proyección del historial, y esto es esa frase tomada en serio: sirve
+para auditar después de una deriva y para recuperar un inventario cuyo estado guardado ya no se cree.
+
+```ts
+import { StockRebuild } from '@pazos-dev/inventory-core';
+
+const { movements, stocks } = await StockRebuild.run(
+  { movements: history, stocks: repository, unitOfWork },
+  { pageSize: 50 },
+);
+```
+
+**Es una operación de mantenimiento, no un comando.** No crea movimientos, no toca el almacén y no
+falla porque la existencia guardada difiera de la reconstruida: la pisa y devuelve la que el historial
+produce. Correrla dos veces da el mismo resultado.
+
+| Paso | Qué hace |
+| --- | --- |
+| 1 | Normaliza `pageSize` con `PaginationRules` —entero entre 1 y 100, por defecto 100—; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
+| 2 | Pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
+| 3 | Aplica cada efecto con `MovementRules.applyTo` sobre la existencia de esa clave —artículo + almacén + lote—, arrancando de `Stock.zero` cuando la clave todavía no apareció. Quién suma y quién resta lo sigue diciendo el dominio, no la reconstrucción. |
+| 4 | Dentro de `unitOfWork.run`, escribe todo con **un solo** `saveMany`. Un historial vacío no escribe nada y devuelve `{ movements: 0, stocks: [] }`. |
+
+**Depende del orden del puerto.** `MovementReader.list` promete `occurredAt` ascendente con el id como
+desempate, estable entre llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la
+historia completa, así que el orden es parte del contrato y tiene su caso en la suite del puerto.
+
+**Un historial incoherente no se tapa.** Si un movimiento saca más de lo que el historial acumuló
+hasta ahí —datos corruptos, no un saldo negativo válido—, falla con `InconsistentStockHistoryError` y
+no escribe nada; el error lleva el `movementId` del movimiento que rompió la historia y conserva como
+`cause` el `InsufficientStockError` del dominio.
+
 ### Fuera de esta capa (por ahora)
 
 - **Alta, búsqueda y edición del artículo**: son del motor de catálogo. El inventario recibe la
@@ -319,8 +357,6 @@ que lo declare.
 - **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
 - **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
   Repartir una cantidad entre lotes es otra operación y no se implementa acá.
-- **Reconstruir la existencia desde el historial**: hoy la existencia se escribe al aplicar cada
-  movimiento; recalcularla desde cero (auditoría, recuperación) es otra operación y no existe.
 
 ## Suites de contrato
 
@@ -329,7 +365,8 @@ Cada puerto de la capa de aplicación tiene su suite en `src/contracts`, publica
 contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte porque importa
 `node:test` y no es parte del núcleo embebible. La fábrica tiene que devolver un adaptador nuevo y
 vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
-elementos, y el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas
+elementos —el del movimiento acepta otra lista, que es como el caso del orden siembra su propia
+historia—, y el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas
 las existencias que los casos leen.
 
 ```ts
@@ -357,7 +394,7 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 | `src/domain/<entidad>/` | Una carpeta por entidad: `dto.ts`, `rules.ts` (`XRules` estática), `errors.ts` (`XError` estática), `value-objects/`, la entidad y su `index.ts` |
 | `src/application/shared/errors/` | `ApplicationError`, raíz de los errores de los casos de uso |
 | `src/application/shared/pagination/` | `Page`, `PageQuery`, `PaginationRules` y `PaginationError`: contrato y techo de los listados |
-| `src/application/<entidad>/` | Una carpeta por agregado, cuando tenga casos de uso: `ports.ts` (puertos y estrategias), `commands.ts` (`XCommands`) y `queries.ts` (`XQueries`), más `index.ts` |
+| `src/application/<entidad>/` | Una carpeta por agregado, cuando tenga casos de uso: `ports.ts` (puertos y estrategias), `commands.ts` (`XCommands`), `queries.ts` (`XQueries`) y las operaciones de mantenimiento como `rebuild.ts` (`XRebuild`), más `index.ts` |
 | `src/index.ts` | Superficie pública del paquete |
 | `tests/domain/` | Pruebas de las reglas de cada entidad |
 | `tests/application/` | Pruebas de la capa de aplicación: paginación y casos de uso |
@@ -366,8 +403,6 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 ## Pendiente
 
-- **Reconstruir la existencia desde el historial**: aplicar movimientos ya funciona, pero recalcular
-  una existencia desde cero (auditoría o recuperación tras una inconsistencia) todavía no.
 - Listado paginado de existencias: la consulta por par devuelve lo que hay, sin paginar ni prometer
   orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice

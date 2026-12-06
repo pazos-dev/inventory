@@ -1,0 +1,102 @@
+import { MovementRules, type StockEffect } from '../../domain/movement/rules.js';
+import type { ArticleId } from '../../domain/shared/index.js';
+import { Stock, StockError } from '../../domain/stock/index.js';
+import type { MovementReader, UnitOfWork } from '../movement/index.js';
+import { PaginationRules } from '../shared/pagination/rules.js';
+import { StockRebuildError } from './errors.js';
+import type { StockRepository } from './ports.js';
+
+/** Lo que la reconstruccion necesita: el historial, las existencias y la transaccion que las escribe. */
+export interface StockRebuildDependencies {
+  readonly movements: MovementReader;
+  readonly stocks: StockRepository;
+  readonly unitOfWork: UnitOfWork;
+}
+
+/** Cuantos movimientos se aplicaron y las existencias que el historial produce. */
+export interface StockRebuildResult {
+  readonly movements: number;
+  readonly stocks: readonly Stock[];
+}
+
+/**
+ * Clave en memoria de una existencia: un JSON de los tres valores, no una concatenacion, asi
+ * ningun lote puede fabricar la clave de otro partiendo el separador. El articulo lo aporta el
+ * movimiento y el almacen y el lote el efecto, que es la identidad que la existencia va a tocar.
+ */
+function identity(articleId: ArticleId, effect: StockEffect): string {
+  return JSON.stringify([
+    articleId.value,
+    effect.warehouseId.value,
+    effect.lotId?.value ?? null,
+  ]);
+}
+
+export class StockRebuild {
+  private constructor() {}
+
+  /**
+   * Reconstruye las existencias aplicando el historial entero desde cero.
+   *
+   * Es una operacion de mantenimiento, no un comando: no crea movimientos, no toca el almacen y no
+   * falla porque la existencia guardada difiera de la reconstruida —la pisa y devuelve la que el
+   * historial produce—. Lo unico que la detiene es un historial incoherente, y ahi falla con el
+   * movimiento que la rompio.
+   *
+   * Depende del orden que promete `MovementReader.list`: aplicar las paginas en ese orden es lo
+   * mismo que aplicar la historia completa. Los efectos se aplican con `MovementRules.applyTo`, asi
+   * que quien aumenta y quien disminuye lo sigue diciendo el dominio, no esta reconstruccion. Lee el
+   * historial fuera de la transaccion y escribe una sola vez, adentro, con un unico `saveMany`;
+   * un historial vacio no escribe nada.
+   */
+  static async run(
+    deps: StockRebuildDependencies,
+    query?: { readonly pageSize?: number },
+  ): Promise<StockRebuildResult> {
+    const pageSize = PaginationRules.limit(query?.pageSize ?? PaginationRules.MAX_LIMIT);
+    const rebuilt = new Map<string, Stock>();
+    let movements = 0;
+    let offset = 0;
+
+    for (;;) {
+      const page = await deps.movements.list({ limit: pageSize, offset });
+
+      for (const movement of page) {
+        movements += 1;
+
+        for (const effect of movement.effects) {
+          const key = identity(movement.articleId, effect);
+          const current =
+            rebuilt.get(key) ?? Stock.zero(movement.articleId, effect.warehouseId, effect.lotId);
+
+          try {
+            rebuilt.set(key, MovementRules.applyTo(effect, current, movement.quantity));
+          } catch (error) {
+            if (error instanceof StockError && error.name === 'InsufficientStockError') {
+              throw StockRebuildError.inconsistentHistory(movement.id, error);
+            }
+
+            throw error;
+          }
+        }
+      }
+
+      if (page.length < pageSize) {
+        break;
+      }
+
+      offset += page.length;
+    }
+
+    const stocks = [...rebuilt.values()];
+
+    // Un historial vacio no abre la transaccion: no hay nada que escribir.
+    if (stocks.length > 0) {
+      await deps.unitOfWork.run(async () => {
+        await deps.stocks.saveMany(stocks);
+      });
+    }
+
+    return { movements, stocks };
+  }
+}

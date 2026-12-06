@@ -27,7 +27,15 @@ export type MovementInsertion =
 export interface MovementReader {
   findById(id: MovementId): Promise<Movement | null>;
 
-  /** Hasta `limit` movimientos: el caso de uso pide `limit + 1` y recorta. */
+  /**
+   * Una pagina del historial, del hecho mas viejo al mas nuevo: `occurredAt` ascendente y el id como
+   * desempate, de menor a mayor.
+   *
+   * El orden es parte del contrato porque reconstruir la existencia es aplicar los efectos en ese
+   * orden: dos paginas consecutivas componen la misma secuencia que una sola, y la misma consulta
+   * repetida devuelve la misma secuencia. Hasta `limit` movimientos: el caso de uso pide `limit + 1`
+   * y recorta.
+   */
   list(query: PageQuery): Promise<readonly Movement[]>;
 }
 

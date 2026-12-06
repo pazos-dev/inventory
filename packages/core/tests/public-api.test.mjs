@@ -23,6 +23,8 @@ test('the package exposes exactly the intended public surface', () => {
     'Stock',
     'StockError',
     'StockQueries',
+    'StockRebuild',
+    'StockRebuildError',
     'Warehouse',
     'WarehouseCommands',
     'WarehouseError',

@@ -55,7 +55,12 @@ function createMovementWriter() {
 }
 
 function createMovementReader(seed) {
-  const ordered = [...seed];
+  // El doble cumple el orden documentado: `occurredAt` ascendente y el id como desempate.
+  const ordered = [...seed].sort((left, right) => {
+    const byDate = left.occurredAt.getTime() - right.occurredAt.getTime();
+    if (byDate !== 0) return byDate;
+    return left.id.value < right.id.value ? -1 : left.id.value > right.id.value ? 1 : 0;
+  });
   const movements = new Map(ordered.map((movement) => [movement.id.value, movement]));
 
   return {
@@ -150,7 +155,7 @@ function createUnitOfWork() {
 movementWriterContract({ createWriter: createMovementWriter });
 
 movementReaderContract({
-  createReader: () => createMovementReader(movementSeed),
+  createReader: (seed) => createMovementReader(seed ?? movementSeed),
   seed: movementSeed,
 });
 
