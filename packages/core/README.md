@@ -210,7 +210,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
-| `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
+| `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
 
 El movimiento inyecta los cuatro juntos como `MovementDependencies`; el almacén inyecta una estrategia
 por caso de uso, porque cada operación necesita una sola.
@@ -335,14 +335,16 @@ produce. Correrla dos veces da el mismo resultado.
 | Paso | Qué hace |
 | --- | --- |
 | 1 | Normaliza `pageSize` con `PaginationRules` —entero entre 1 y 100, por defecto 100—; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
-| 2 | Abre `unitOfWork.run` y **adentro** pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
+| 2 | Abre `unitOfWork.run(work, { isolation: 'snapshot' })` y **adentro** pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
 | 3 | Aplica cada efecto con `MovementRules.applyTo` sobre la existencia de esa clave —artículo + almacén + lote—, arrancando de `Stock.zero` cuando la clave todavía no apareció. Quién suma y quién resta lo sigue diciendo el dominio, no la reconstrucción. |
 | 4 | En la misma transacción reemplaza todo con `stocks.replaceAll(stocks)` —un solo viaje—: lo que el historial no produce deja de existir, historial vacío incluido. |
 
 **Leer adentro de la transacción no es un detalle.** Si el historial se leyera afuera y se escribiera
 después, un movimiento registrado en el medio quedaría fuera de la reconstrucción y el guardado
-viejo lo pisaría. El adaptador tiene que dar el aislamiento que eso exige: snapshot de lectura
-(`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial mientras dura la reconstrucción.
+viejo lo pisaría. Por eso la reconstrucción no pide solo atomicidad: abre la unidad de trabajo con
+`{ isolation: 'snapshot' }`. El adaptador debe dar ese aislamiento durante todo el `run` —snapshot de
+lectura (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial—; bajo `READ COMMITTED` las páginas
+se leen en instantes distintos y componen una historia que nunca existió.
 
 **Depende del orden del puerto.** `MovementReader.list` promete el **orden de registro**, estable entre
 llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la historia completa, así que el
@@ -374,7 +376,9 @@ contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte 
 vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
 elementos —el del movimiento acepta otra lista, que es como el caso del orden siembra su propia
 historia—, y el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas
-las existencias que los casos leen.
+las existencias que los casos leen. La unidad de trabajo acepta además `requests`, que devuelve las
+peticiones recibidas por `run`: con ese gancho la suite verifica que la petición de aislamiento del
+llamador llega hasta el motor.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';

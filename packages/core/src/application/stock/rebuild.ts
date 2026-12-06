@@ -58,7 +58,8 @@ export class StockRebuild {
 
     // Todo adentro de una transaccion: el historial que se lee y la existencia que se escribe tienen
     // que ser el mismo instante. Leer afuera y escribir despues pierde el movimiento que entro en el
-    // medio, y el adaptador necesita un aislamiento que lo garantice (snapshot o bloqueo).
+    // medio, asi que la unidad de trabajo se abre pidiendo un snapshot: pagina a pagina, la historia
+    // solo se compone si todas las paginas son el mismo instante.
     return deps.unitOfWork.run<StockRebuildResult>(async () => {
       const rebuilt = new Map<string, Stock>();
       let movements = 0;
@@ -100,6 +101,6 @@ export class StockRebuild {
       await deps.stocks.replaceAll(stocks);
 
       return { movements, stocks };
-    });
+    }, { isolation: 'snapshot' });
   }
 }

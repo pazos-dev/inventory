@@ -1,13 +1,21 @@
-import { equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
-import type { UnitOfWork } from '../application/movement/index.js';
+import type { UnitOfWork, UnitOfWorkRequest } from '../application/movement/index.js';
 
 export interface UnitOfWorkContractFactory {
   readonly createUnitOfWork: () => UnitOfWork | Promise<UnitOfWork>;
+  /**
+   * Las peticiones que el adaptador recibio en `run`. Un adaptador que las expone declara que puede
+   * observarlas, y entonces la suite exige que la peticion del llamador llegue hasta el motor.
+   */
+  readonly requests?: () => readonly UnitOfWorkRequest[];
 }
 
-export function unitOfWorkContract({ createUnitOfWork }: UnitOfWorkContractFactory): void {
+export function unitOfWorkContract({
+  createUnitOfWork,
+  requests,
+}: UnitOfWorkContractFactory): void {
   test('unit of work returns the value the work resolves to', async () => {
     const unitOfWork = await createUnitOfWork();
 
@@ -41,6 +49,18 @@ export function unitOfWorkContract({ createUnitOfWork }: UnitOfWorkContractFacto
 
     ok(finished);
   });
+
+  if (requests !== undefined) {
+    test('unit of work reaches the adapter with the request the caller passes', async () => {
+      const unitOfWork = await createUnitOfWork();
+      const request: UnitOfWorkRequest = { isolation: 'snapshot' };
+
+      await unitOfWork.run(async () => undefined, request);
+
+      const received = requests();
+      deepEqual(received[received.length - 1], request);
+    });
+  }
 }
 
 /** El limite de la transaccion no se ve por el puerto: lo unico observable es el valor o el fallo. */

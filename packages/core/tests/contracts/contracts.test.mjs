@@ -138,11 +138,16 @@ function createWarehouseReader(seed) {
   };
 }
 
+const unitOfWorkRequests = [];
+
 function createUnitOfWork() {
   const transaction = { depth: 0 };
 
   return {
-    run: async (work) => {
+    run: async (work, request) => {
+      if (request !== undefined) {
+        unitOfWorkRequests.push(request);
+      }
       transaction.depth += 1;
       try {
         return await work();
@@ -181,7 +186,7 @@ warehouseReaderContract({
   seed: warehouseSeed,
 });
 
-unitOfWorkContract({ createUnitOfWork });
+unitOfWorkContract({ createUnitOfWork, requests: () => unitOfWorkRequests });
 
 test('the contracts subpath exposes exactly the seven suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');

@@ -71,11 +71,13 @@ function createHistory(seed, { isTransactionOpen = () => true } = {}) {
 
 /**
  * Doble del repositorio de existencias. `refuseWrite` frena cualquier `saveMany`: un historial
- * incoherente no puede dejar media reconstruccion escrita.
+ * incoherente no puede dejar media reconstruccion escrita. `isTransactionOpen` deja ver si la
+ * escritura cae adentro de la unidad de trabajo.
  */
-function createStore({ refuseWrite = false } = {}) {
+function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {}) {
   const stored = new Map();
   const calls = { findMany: 0, findByArticleAndWarehouse: 0, saveMany: 0, replaceAll: 0 };
+  const replacements = [];
 
   const repository = {
     findMany: async (keys) => {
@@ -104,6 +106,7 @@ function createStore({ refuseWrite = false } = {}) {
     },
     replaceAll: async (batch) => {
       calls.replaceAll += 1;
+      replacements.push({ open: isTransactionOpen() });
       if (refuseWrite) {
         throw new Error('an inconsistent history must not write stocks');
       }
@@ -124,17 +127,21 @@ function createStore({ refuseWrite = false } = {}) {
       }
     },
     all: () => [...stored.values()],
+    /** Cada reemplazo con su instante: si la transaccion estaba abierta cuando se escribio. */
+    replacements: () => replacements,
   };
 }
 
 function createUnitOfWork() {
   const work = { run: 0 };
+  const requests = [];
   let open = false;
 
   return {
     unitOfWork: {
-      run: async (task) => {
+      run: async (task, request) => {
         work.run += 1;
+        requests.push(request);
         open = true;
         try {
           return await task();
@@ -145,6 +152,7 @@ function createUnitOfWork() {
     },
     isOpen: () => open,
     calls: () => work,
+    requests: () => requests,
   };
 }
 
@@ -203,6 +211,33 @@ test('the history is read inside the unit of work, so the snapshot and the write
   await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }), { pageSize: 1 });
 
   assert.equal(history.readsOutsideTransaction(), 0);
+});
+
+test('the rebuild asks the unit of work for a consistent snapshot of the history', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  // Pagina a pagina solo es la historia completa si todas las paginas son el mismo instante.
+  assert.deepEqual(unitOfWork.requests(), [{ isolation: 'snapshot' }]);
+});
+
+test('the rebuilt stocks are written inside the unit of work', async () => {
+  const unitOfWork = createUnitOfWork();
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 }),
+  ]);
+  const store = createStore({ isTransactionOpen: unitOfWork.isOpen });
+
+  await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  // Escribir despues de cerrar dejaria el historial leido y el reemplazo en instantes distintos.
+  assert.deepEqual(store.replacements(), [{ open: true }]);
+  assert.equal(store.calls.replaceAll, 1);
 });
 
 test('rebuilding applies an inbound, an outbound, a transfer and a lot-carrying movement in order', async () => {
@@ -289,31 +324,46 @@ test('rebuilding replaces a drifted stock instead of adding to it', async () => 
 test('rebuilding a history that drives a stock below zero fails with the movement id and writes nothing', async () => {
   const history = createHistory([
     movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 3 }),
-    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), {
+    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), { quantity: 2 }),
+    movementOf('MOV-3', new Date('2026-01-03T00:00:00.000Z'), {
       reason: 'sale',
       originWarehouseId: first,
       destinationWarehouseId: null,
-      quantity: 5,
+      quantity: 6,
     }),
   ]);
   const store = createStore({ refuseWrite: true });
   const unitOfWork = createUnitOfWork();
 
   await assert.rejects(
-    () => rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork })),
+    () =>
+      rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }), { pageSize: 1 }),
     (error) =>
       error instanceof ApplicationError &&
       error.name === 'InconsistentStockHistoryError' &&
-      error.movementId.value === 'MOV-2' &&
+      error.movementId.value === 'MOV-3' &&
       error.cause instanceof StockError &&
       error.cause.name === 'InsufficientStockError' &&
-      error.cause.message === 'insufficient stock: available 3, requested 5' &&
+      error.cause.message === 'insufficient stock: available 5, requested 6' &&
       error.message ===
-        'the movement MOV-2 does not have the stock to cover it: insufficient stock: available 3, requested 5',
+        'the movement MOV-3 does not have the stock to cover it: insufficient stock: available 5, requested 6',
   );
 
-  assert.equal(store.calls.replaceAll, 0);
-  assert.equal(store.all().length, 0);
+  // La incoherencia aparece en la tercera pagina, despues de aplicar las dos primeras.
+  assert.deepEqual(history.reads(), [
+    { limit: 1, offset: 0 },
+    { limit: 1, offset: 1 },
+    { limit: 1, offset: 2 },
+  ]);
+  // Ni media reconstruccion ni un reemplazo viejo: el guardado queda intacto.
+  assert.deepEqual(store.calls, {
+    findMany: 0,
+    findByArticleAndWarehouse: 0,
+    saveMany: 0,
+    replaceAll: 0,
+  });
+  assert.deepEqual(store.replacements(), []);
+  assert.deepEqual(store.all(), []);
   // El historial se lee adentro de la transaccion, asi que la transaccion se abrio y murio sin escribir.
   assert.equal(unitOfWork.calls().run, 1);
 });

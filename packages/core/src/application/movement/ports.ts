@@ -48,9 +48,15 @@ export interface MovementWriter {
   insert(movement: Movement): Promise<MovementInsertion>;
 }
 
+/** Lo que la unidad de trabajo tiene que garantizar ademas de atomicidad. */
+export interface UnitOfWorkRequest {
+  /** La unidad de trabajo necesita ver un solo instante del historial, no una lectura que cambie. */
+  readonly isolation?: 'snapshot';
+}
+
 /** Limite de una transaccion, para que un movimiento y las existencias que toca se escriban juntos. */
 export interface UnitOfWork {
-  run<T>(work: () => Promise<T>): Promise<T>;
+  run<T>(work: () => Promise<T>, request?: UnitOfWorkRequest): Promise<T>;
 }
 
 export interface MovementDependencies {

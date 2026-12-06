@@ -119,21 +119,33 @@ export function stockRepositoryContract({
     equal(withoutLot.length, 0);
   });
 
-  test('stock repository replaces the stored stocks with the batch it is given', async () => {
+  test('stock repository replaces the stored stocks with the whole batch it is given', async () => {
     const repository = await createRepository();
     await seed(repository, [stock(article, first, null, 5), stock(article, second, null, 7)]);
 
-    await repository.replaceAll([stock(article, first, lot, 11)]);
+    // Dos identidades distintas: otro almacen y otro lote. El lote de un lado no puede tapar al del otro.
+    await repository.replaceAll([
+      stock(article, first, lot, 11),
+      stock(article, second, otherLot, 13),
+    ]);
     const kept = await repository.findMany([
       key(article, first, null),
-      key(article, first, lot),
       key(article, second, null),
+      key(article, first, lot),
+      key(article, second, otherLot),
     ]);
 
-    // Lo que no estaba en el lote deja de existir: reemplazar no es escribir encima.
-    equal(kept.length, 1);
-    equal(kept[0]?.lotId?.value, lot.value);
-    equal(kept[0]?.quantity.value, 11);
+    // Lo que no estaba en el lote deja de existir y cada identidad del lote sobrevive entera.
+    equal(
+      kept
+        .map(
+          (saved) =>
+            `${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.quantity.value}`,
+        )
+        .sort()
+        .join('|'),
+      [`${first.value}|${lot.value}|11`, `${second.value}|${otherLot.value}|13`].sort().join('|'),
+    );
   });
 
   test('stock repository empties the store when it replaces with nothing', async () => {

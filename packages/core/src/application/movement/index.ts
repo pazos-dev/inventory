@@ -8,5 +8,6 @@ export type {
   MovementReader,
   MovementWriter,
   UnitOfWork,
+  UnitOfWorkRequest,
 } from './ports.js';
 export { MovementQueries } from './queries.js';
