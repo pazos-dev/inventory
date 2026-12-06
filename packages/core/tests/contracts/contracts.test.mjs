@@ -102,7 +102,7 @@ function createStockRepository(initial = []) {
       stocks.clear();
       await write(batch);
     },
-    seedMinimums: write,
+    seedStocks: write,
   };
 }
 
@@ -195,15 +195,15 @@ movementReaderContract({
 
 stockRepositoryContract({
   createRepository: createStockRepository,
-  seedMinimums: async (repository, stocks) => {
-    await repository.seedMinimums(stocks);
+  seedStocks: async (repository, stocks) => {
+    await repository.seedStocks(stocks);
   },
 });
 
 stockReaderContract({
   createReader: createStockRepository,
-  seedMinimums: async (reader, stocks) => {
-    await reader.seedMinimums(stocks);
+  seedStocks: async (reader, stocks) => {
+    await reader.seedStocks(stocks);
   },
 });
 
