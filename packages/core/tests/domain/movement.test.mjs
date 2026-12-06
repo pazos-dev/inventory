@@ -314,6 +314,13 @@ test('two movements with the same identity are equal', () => {
   assert.equal(movement.equals(new Movement({ ...entering, id: 'MOV-2' })), false);
 });
 
+test('the reason vocabulary is frozen so nobody can change what the engine accepts', () => {
+  assert.ok(Object.isFrozen(MOVEMENT_REASONS));
+  assert.throws(() => {
+    MOVEMENT_REASONS.push('gift');
+  }, TypeError);
+});
+
 test('every listed reason is accepted for a direction it allows, and any other text is rejected', () => {
   const directions = {
     purchase: 'in',
