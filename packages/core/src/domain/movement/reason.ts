@@ -4,14 +4,14 @@
  * Es un conjunto cerrado y no texto libre: un motivo nuevo es una decision del producto, y quien
  * lista o filtra el historial necesita una lista de valores sobre la que pueda cerrar un tipo.
  */
-export const MOVEMENT_REASONS = [
+export const MOVEMENT_REASONS = Object.freeze([
   'purchase',
   'return',
   'sale',
   'repair',
   'writeOff',
   'adjustment',
-] as const;
+] as const);
 
 export type MovementReason = (typeof MOVEMENT_REASONS)[number];
 

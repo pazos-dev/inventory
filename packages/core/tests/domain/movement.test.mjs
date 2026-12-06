@@ -338,23 +338,33 @@ test('every listed reason is accepted for a direction it allows, and any other t
   }
 });
 
-test('the reason decides the direction, so a sale cannot enter and a purchase cannot leave', () => {
-  const rejected = (dto) =>
-    assert.throws(
-      () => new Movement(dto),
-      (error) =>
-        error instanceof MovementError && error.name === 'MovementReasonDirectionMismatchError',
-    );
+test('each reason only moves in the direction it allows', () => {
+  const allowed = {
+    purchase: ['in'],
+    return: ['in', 'out', 'both'],
+    sale: ['out'],
+    repair: ['out'],
+    writeOff: ['out'],
+    adjustment: ['in', 'out', 'both'],
+  };
 
-  rejected({ ...byDirection.in, reason: 'sale' });
-  rejected({ ...byDirection.out, reason: 'purchase' });
-  rejected({ ...byDirection.both, reason: 'sale' });
+  // Tabla completa: un motivo fuera de su direccion falla, y los que la admiten construyen igual.
+  for (const [reason, directions] of Object.entries(allowed)) {
+    for (const [direction, dto] of Object.entries(byDirection)) {
+      const build = () => new Movement({ ...dto, reason });
 
-  // Los motivos que admiten las dos direcciones no limitan el sentido del hecho.
-  assert.equal(new Movement({ ...byDirection.in, reason: 'adjustment' }).kind, 'inbound');
-  assert.equal(new Movement({ ...byDirection.out, reason: 'adjustment' }).kind, 'outbound');
-  assert.equal(new Movement({ ...byDirection.both, reason: 'adjustment' }).kind, 'transfer');
-  assert.equal(new Movement({ ...byDirection.both, reason: 'return' }).kind, 'transfer');
+      if (directions.includes(direction)) {
+        assert.equal(build().reason, reason);
+        continue;
+      }
+
+      assert.throws(
+        build,
+        (error) =>
+          error instanceof MovementError && error.name === 'MovementReasonDirectionMismatchError',
+      );
+    }
+  }
 });
 
 test('the reference is opaque text: absent is null, present is trimmed, blank is rejected', () => {

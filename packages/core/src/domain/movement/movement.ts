@@ -22,7 +22,7 @@ import { MovementId } from './value-objects/movement-id.js';
  * se sigue por lote lo decide el catalogo, no esta entidad.
  *
  * El motivo explica el hecho y ademas lo limita: cada motivo admite ciertas direcciones, asi que
- * una venta no puede aumentar la existencia. La referencia es opaca: el core la guarda tal cual y
+ * una venta no puede aumentar la existencia. La referencia es opaca: el core la guarda recortada y
  * no la usa para decidir nada.
  */
 export class Movement {
