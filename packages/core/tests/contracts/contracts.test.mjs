@@ -26,6 +26,7 @@ const movementSeed = ['MOV-1', 'MOV-2', 'MOV-3'].map(
       destinationWarehouseId: 'WH-1',
       quantity: index + 1,
       occurredAt,
+      reason: 'purchase',
     }),
 );
 

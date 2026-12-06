@@ -19,13 +19,14 @@ const enteringDto = {
   destinationWarehouseId: ' WH-1 ',
   quantity: 10,
   occurredAt,
+  reason: 'purchase',
 };
 
-/** Doble del catalogo: solo sabe si el articulo existe. */
-function createCatalog(known = ['ART-1']) {
+/** Doble del catalogo: una sola consulta dice si el articulo existe y si se sigue por lote. */
+function createCatalog(known = ['ART-1'], lotPolicy = 'none') {
   const ids = new Set(known);
   return {
-    exists: async (id) => ids.has(id.value),
+    describe: async (id) => ({ exists: ids.has(id.value), lotPolicy }),
   };
 }
 
@@ -121,14 +122,15 @@ function createLedger(initial = []) {
         transaction.depth -= 1;
       }
     },
+    depth: () => transaction.depth,
   };
 
   return { stocks: stockStore, movements: movementStore, unitOfWork };
 }
 
-function deps(initialStocks = [], knownArticles = ['ART-1']) {
+function deps(initialStocks = [], knownArticles = ['ART-1'], lotPolicy = 'none') {
   const ledger = createLedger(initialStocks);
-  return { ...ledger, articles: createCatalog(knownArticles) };
+  return { ...ledger, articles: createCatalog(knownArticles, lotPolicy) };
 }
 
 function register(d, dto) {
@@ -161,6 +163,7 @@ test('an outbound movement decreases the stock of its warehouse', async () => {
 
   const result = await register(d, {
     ...enteringDto,
+    reason: 'sale',
     originWarehouseId: 'WH-1',
     destinationWarehouseId: null,
     quantity: 4,
@@ -179,6 +182,7 @@ test('a transfer moves the quantity from the origin to the destination', async (
 
   const result = await register(d, {
     ...enteringDto,
+    reason: 'adjustment',
     originWarehouseId: 'WH-1',
     destinationWarehouseId: 'WH-2',
     quantity: 4,
@@ -199,6 +203,7 @@ test('a transfer reads the stocks once and writes them once', async () => {
 
   await register(d, {
     ...enteringDto,
+    reason: 'adjustment',
     originWarehouseId: 'WH-1',
     destinationWarehouseId: 'WH-2',
     quantity: 4,
@@ -213,6 +218,7 @@ test('a movement without enough stock is rejected and stores nothing', async () 
   await assert.rejects(
     register(d, {
       ...enteringDto,
+      reason: 'sale',
       originWarehouseId: 'WH-1',
       destinationWarehouseId: null,
       quantity: 5,
@@ -228,7 +234,7 @@ test('a movement without enough stock is rejected and stores nothing', async () 
 });
 
 test('an inbound movement with a lot creates the stock of that lot, not the one without lot', async () => {
-  const d = deps([new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 4 })]);
+  const d = deps([new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 4 })], undefined, 'required');
 
   const result = await register(d, { ...enteringDto, destinationLotId: ' LOT-1 ' });
 
@@ -239,14 +245,74 @@ test('an inbound movement with a lot creates the stock of that lot, not the one 
   assert.equal(d.stocks.size(), 2);
 });
 
+test('an article tracked by lot rejects a movement that does not declare one', async () => {
+  const d = deps([], undefined, 'required');
+
+  await assert.rejects(
+    register(d, enteringDto),
+    (error) =>
+      error instanceof MovementError &&
+      error.name === 'MovementLotRequiredError' &&
+      error.message === 'the article requires a lot on every effect of the movement',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.size(), 0);
+});
+
+test('an article tracked by lot accepts the movement that declares it', async () => {
+  const d = deps([], undefined, 'required');
+
+  const result = await register(d, { ...enteringDto, destinationLotId: 'LOT-1' });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 10);
+});
+
+test('an article not tracked by lot rejects a movement that declares one', async () => {
+  const d = deps([], undefined, 'none');
+
+  await assert.rejects(
+    register(d, { ...enteringDto, destinationLotId: 'LOT-1' }),
+    (error) =>
+      error instanceof MovementError &&
+      error.name === 'MovementLotNotAllowedError' &&
+      error.message === 'the article does not accept lots, so the movement cannot declare one',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.size(), 0);
+});
+
+test('the catalog is asked once per registration, with the transaction closed', async () => {
+  const d = deps();
+  const asked = [];
+  const articles = {
+    describe: async (id) => {
+      assert.equal(d.unitOfWork.depth(), 0, 'the catalog is asked with the transaction closed');
+      asked.push(id.value);
+      return { exists: true, lotPolicy: 'none' };
+    },
+  };
+
+  await register({ ...d, articles }, enteringDto);
+
+  assert.deepEqual(asked, ['ART-1']);
+});
+
 test('an outbound movement with a lot decreases only that lot', async () => {
-  const d = deps([
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 7 }),
-  ]);
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 7 }),
+    ],
+    undefined,
+    'required',
+  );
 
   const result = await register(d, {
     ...enteringDto,
+    reason: 'sale',
     originWarehouseId: 'WH-1',
     originLotId: 'LOT-1',
     destinationWarehouseId: null,
@@ -259,14 +325,19 @@ test('an outbound movement with a lot decreases only that lot', async () => {
 });
 
 test('a lot without enough stock is rejected even when another lot has stock', async () => {
-  const d = deps([
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 100 }),
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 3 }),
-  ]);
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 100 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 3 }),
+    ],
+    undefined,
+    'required',
+  );
 
   await assert.rejects(
     register(d, {
       ...enteringDto,
+      reason: 'sale',
       originWarehouseId: 'WH-1',
       originLotId: 'LOT-1',
       destinationWarehouseId: null,
@@ -284,14 +355,19 @@ test('a lot without enough stock is rejected even when another lot has stock', a
 });
 
 test('a transfer with lots reads once and writes once', async () => {
-  const d = deps([
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 20 }),
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', lotId: 'LOT-2', quantity: 3 }),
-  ]);
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 20 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', lotId: 'LOT-2', quantity: 3 }),
+    ],
+    undefined,
+    'required',
+  );
 
   const result = await register(d, {
     ...enteringDto,
+    reason: 'adjustment',
     originWarehouseId: 'WH-1',
     originLotId: 'LOT-1',
     destinationWarehouseId: 'WH-2',
@@ -402,6 +478,7 @@ test('a movement that fails while saving restores the stocks it already touched'
   await assert.rejects(
     register(failing, {
       ...enteringDto,
+      reason: 'adjustment',
       originWarehouseId: 'WH-1',
       destinationWarehouseId: 'WH-2',
       quantity: 4,
@@ -418,7 +495,7 @@ test('an invalid movement dto is rejected before any port is asked', async () =>
   const d = {
     ...deps(),
     articles: {
-      exists: async () => {
+      describe: async () => {
         throw new Error('the catalog must not be asked for an invalid movement');
       },
     },
@@ -470,13 +547,18 @@ test('listing movements returns a page and reports whether more remain', async (
 });
 
 test('a transfer between two lots of one warehouse moves only those stocks', async () => {
-  const d = deps([
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
-    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 3 }),
-  ]);
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 3 }),
+    ],
+    undefined,
+    'required',
+  );
 
   const result = await register(d, {
     ...enteringDto,
+    reason: 'adjustment',
     originWarehouseId: 'WH-1',
     originLotId: 'LOT-1',
     destinationWarehouseId: 'WH-1',

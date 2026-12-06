@@ -11,6 +11,7 @@ test('the package exposes exactly the intended public surface', () => {
     'DomainError',
     'LotId',
     'LotIdError',
+    'MOVEMENT_REASONS',
     'Movement',
     'MovementCommands',
     'MovementError',

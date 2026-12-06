@@ -1,11 +1,13 @@
 import { Quantity } from '../shared/value-objects/quantity.js';
 import { DateRules } from '../shared/rules/date.js';
 import { NumberRules } from '../shared/rules/number.js';
+import { TextRules } from '../shared/rules/text.js';
 import { Stock } from '../stock/index.js';
 import { StockRules } from '../stock/rules.js';
 import type { LotId } from '../stock/value-objects/lot-id.js';
 import { WarehouseId } from '../warehouse/index.js';
 import { MovementError } from './errors.js';
+import { MOVEMENT_REASONS, REASON_DIRECTIONS, type MovementReason } from './reason.js';
 
 /**
  * Reglas del movimiento.
@@ -44,6 +46,35 @@ export class MovementRules {
     }
 
     return value;
+  }
+
+  /** El motivo sale del vocabulario del producto: cualquier otro texto no es un hecho conocido. */
+  static reason(value: string): MovementReason {
+    const known = MOVEMENT_REASONS.find((reason) => reason === value);
+
+    if (known === undefined) {
+      throw MovementError.invalidReason();
+    }
+
+    return known;
+  }
+
+  /**
+   * Referencia opaca que aporta quien registra el hecho: remito, factura, orden.
+   *
+   * Ausente es `null`, porque no todo hecho tiene un documento detras; el core no la interpreta ni
+   * la usa para decidir nada. Presente es texto, recortado como toda identidad de este dominio.
+   */
+  static reference(value: string | null | undefined): string | null {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    if (!TextRules.isNonEmptyText(value)) {
+      throw MovementError.invalidReference();
+    }
+
+    return TextRules.normalizeText(value);
   }
 
   static kind(effects: readonly StockEffect[]): MovementKind {
@@ -111,9 +142,45 @@ export class MovementRules {
 
     return Object.freeze(effects);
   }
+
+  /** El motivo manda el sentido: una venta no puede meter existencia, una compra no puede sacarla. */
+  static assertReasonDirections(effects: readonly StockEffect[], reason: MovementReason): void {
+    const allowed = REASON_DIRECTIONS[reason];
+
+    if (allowed === 'both') {
+      return;
+    }
+
+    if (effects.some((effect) => effect.direction !== allowed)) {
+      throw MovementError.reasonDirectionMismatch();
+    }
+  }
+
+  /**
+   * La politica del articulo decide si el hecho declara lote.
+   *
+   * No se adivina ni se reparte: si el articulo se sigue por lote, cada lado del movimiento tiene
+   * que declararlo; si no se sigue por lote, declararlo apuntaria a una existencia que no existe.
+   */
+  static assertLotPolicy(effects: readonly StockEffect[], policy: LotPolicy): void {
+    if (policy === 'required') {
+      if (effects.some((effect) => effect.lotId === null)) {
+        throw MovementError.lotRequired();
+      }
+
+      return;
+    }
+
+    if (effects.some((effect) => effect.lotId !== null)) {
+      throw MovementError.lotNotAllowed();
+    }
+  }
 }
 
 export type MovementKind = (typeof MovementRules.KINDS)[number];
+
+/** Politica de lote del articulo: el catalogo dice si el hecho tiene que declarar lote. */
+export type LotPolicy = 'none' | 'required';
 
 export interface StockEffect {
   readonly warehouseId: WarehouseId;

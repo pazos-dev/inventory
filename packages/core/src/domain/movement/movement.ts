@@ -2,6 +2,7 @@ import { ArticleId } from '../shared/index.js';
 import type { Quantity } from '../shared/value-objects/quantity.js';
 import type { WarehouseId } from '../warehouse/index.js';
 import type { CreateMovementDto } from './dto.js';
+import type { MovementReason } from './reason.js';
 import { MovementRules, type MovementKind, type StockEffect } from './rules.js';
 import { MovementId } from './value-objects/movement-id.js';
 
@@ -17,11 +18,18 @@ import { MovementId } from './value-objects/movement-id.js';
  * existen, porque el dominio no tiene repositorios.
  *
  * El lote no se deduce ni se reparte: lo declara quien registra el hecho, uno por lado. Un
- * movimiento sin lote afecta la existencia sin lote del almacen que corresponda.
+ * movimiento sin lote afecta la existencia sin lote del almacen que corresponda, y si el articulo
+ * se sigue por lote lo decide el catalogo, no esta entidad.
+ *
+ * El motivo explica el hecho y ademas lo limita: cada motivo admite ciertas direcciones, asi que
+ * una venta no puede aumentar la existencia. La referencia es opaca: el core la guarda tal cual y
+ * no la usa para decidir nada.
  */
 export class Movement {
   readonly id: MovementId;
   readonly articleId: ArticleId;
+  readonly reason: MovementReason;
+  readonly reference: string | null;
   readonly origin: WarehouseId | null;
   readonly destination: WarehouseId | null;
   readonly kind: MovementKind;
@@ -32,6 +40,8 @@ export class Movement {
   constructor(dto: CreateMovementDto) {
     this.id = new MovementId(dto.id);
     this.articleId = new ArticleId(dto.articleId);
+    this.reason = MovementRules.reason(dto.reason);
+    this.reference = MovementRules.reference(dto.reference);
     this.origin = MovementRules.warehouseOrNull(dto.originWarehouseId);
     this.destination = MovementRules.warehouseOrNull(dto.destinationWarehouseId);
     this.quantity = MovementRules.quantity(dto.quantity);
@@ -42,6 +52,7 @@ export class Movement {
       MovementRules.lotOrNull(dto.originLotId),
       MovementRules.lotOrNull(dto.destinationLotId),
     );
+    MovementRules.assertReasonDirections(this.effects, this.reason);
     this.kind = MovementRules.kind(this.effects);
     Object.freeze(this);
   }

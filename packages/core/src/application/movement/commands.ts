@@ -35,9 +35,13 @@ export class MovementCommands {
     const movement = new Movement(dto);
 
     // Afuera de la transaccion: el catalogo es otro proyecto, y una caida suya no puede retener el lock del insert.
-    if (!(await deps.articles.exists(movement.articleId))) {
+    const article = await deps.articles.describe(movement.articleId);
+
+    if (!article.exists) {
       throw MovementError.unknownArticle();
     }
+
+    MovementRules.assertLotPolicy(movement.effects, article.lotPolicy);
 
     return deps.unitOfWork.run<MovementRegistration>(async () => {
       const insertion = await deps.movements.insert(movement);

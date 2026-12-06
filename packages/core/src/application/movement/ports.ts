@@ -1,11 +1,22 @@
-import type { Movement, MovementId } from '../../domain/movement/index.js';
+import type { LotPolicy, Movement, MovementId } from '../../domain/movement/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import type { StockRepository } from '../stock/index.js';
 import type { PageQuery } from '../shared/index.js';
 
-/** Consulta al motor de catalogo: el inventario no posee el articulo, solo pregunta si existe. */
+/** Lo que el inventario necesita del catalogo, en una sola respuesta: existencia y politica de lote. */
+export interface ArticleDescription {
+  readonly exists: boolean;
+  readonly lotPolicy: LotPolicy;
+}
+
+/**
+ * Consulta al motor de catalogo: el inventario no posee el articulo, solo pregunta por el.
+ *
+ * Una sola llamada devuelve las dos cosas que el caso de uso necesita —si existe y si se sigue por
+ * lote— para no abrir dos viajes contra otro proyecto por el mismo hecho.
+ */
 export interface ArticleCatalog {
-  exists(id: ArticleId): Promise<boolean>;
+  describe(articleId: ArticleId): Promise<ArticleDescription>;
 }
 
 /** `alreadyRecorded` trae el guardado: repetir el hecho no es un error. */

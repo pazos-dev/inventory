@@ -15,6 +15,7 @@ function sampleMovement(id: string, quantity: number): Movement {
   return new Movement({
     id,
     articleId: 'ART-1',
+    reason: 'purchase',
     originWarehouseId: null,
     destinationWarehouseId: 'WH-1',
     quantity,

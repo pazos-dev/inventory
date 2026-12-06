@@ -13,7 +13,7 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | Entidad | Estado | Reglas |
 | --- | --- | --- |
 | `Warehouse` | Implementada | Identidad y nombre obligatorios. El nombre se recorta y conserva su grafía; no se exige unicidad. Igualdad por identidad. |
-| `Movement` | Implementada | Identidad propia, artículo, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote de cada lado lo declara quien registra el hecho. |
+| `Movement` | Implementada | Identidad propia, artículo, **motivo**, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote de cada lado lo declara quien registra el hecho, y si el artículo se sigue por lote lo dice el catálogo. El **motivo** es obligatorio y acota las direcciones posibles; la **referencia** es opaca y opcional. |
 | `Stock` | Implementada | Identidad = artículo + almacén + lote; la cantidad no la define. El lote es opcional y `null` es la existencia **sin** lote, una existencia válida y distinta de las que sí tienen lote. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
@@ -30,10 +30,50 @@ lote es una existencia válida y completa, no una existencia incompleta ni un co
 confunde con ninguna de las que sí tienen lote, y todo lo que funcionaba sin lote sigue
 funcionando con `null`.
 
-**No hay asignación automática.** No hay FIFO, FEFO ni puerto de política: quien registra el
-movimiento declara el lote de cada lado, y omitirlo significa que el movimiento toca la existencia
-sin lote. Repartir una salida entre varios lotes es una decisión que hoy no existe en el core;
-cuando exista, será una operación explícita, no un efecto implícito de registrar un movimiento.
+**No hay asignación automática.** No hay FIFO, FEFO ni un puerto que reparta una salida entre lotes: quien registra el movimiento declara el lote de cada lado, y omitirlo significa que el movimiento toca la existencia sin lote. Repartir una salida entre varios lotes es una decisión que hoy no existe en el core; cuando exista, será una operación explícita, no un efecto implícito de registrar un movimiento.
+
+Lo que sí existe es la **política de lote por artículo** (§Política de lote por artículo): el
+catálogo dice si el artículo se sigue por lote, y eso decide si el movimiento puede o debe
+declararlo.
+
+### Política de lote por artículo
+
+Si un artículo se sigue por lote lo decide **el catálogo**, no el inventario. El puerto
+`ArticleCatalog.describe` devuelve, en una sola consulta, si el artículo existe y su `lotPolicy`
+(`'none'` o `'required'`); el inventario no guarda esa política ni la deduce del historial.
+
+| `lotPolicy` | Qué exige el core | Error |
+| --- | --- | --- |
+| `'none'` | ningún efecto declara lote | `MovementLotNotAllowedError` |
+| `'required'` | **todos** los efectos declaran lote | `MovementLotRequiredError` |
+
+La regla es `MovementRules.assertLotPolicy(effects, policy)` y la aplica el caso de uso con el dato
+que ya trajo del catálogo, antes de abrir la transacción. En un traslado «todos los efectos» son los
+dos lados: origen y destino, cada uno con su lote.
+
+### Motivo y referencia
+
+Un movimiento dice **por qué** ocurre (`reason`) y puede llevar una **referencia opaca**
+(`reference`), como un remito o una factura. El motivo es obligatorio y sale de un vocabulario
+cerrado: `MOVEMENT_REASONS` es la lista en ejecución y `MovementReason` el tipo que sale de ella.
+Cualquier otro texto es `InvalidMovementReasonError`.
+
+| `reason` | Direcciones admitidas |
+| --- | --- |
+| `purchase` | `in` |
+| `return` | `in` y `out` |
+| `sale` | `out` |
+| `repair` | `out` |
+| `writeOff` | `out` |
+| `adjustment` | `in` y `out` |
+
+El motivo y los almacenes tienen que decir lo mismo: una `sale` con un efecto de entrada, o una
+`purchase` con uno de salida, es `MovementReasonDirectionMismatchError`. `return` y `adjustment`
+admiten los dos sentidos porque el hecho en sí no tiene uno.
+
+La referencia es **opaca**: el core la recorta y la guarda, y no la interpreta ni la usa para
+decidir nada. Ausente o `null` es «sin referencia» —no todo hecho tiene un documento detrás—;
+texto vacío o de sólo espacios es `InvalidMovementReferenceError`.
 
 ### Dónde termina el inventario
 
@@ -58,7 +98,10 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 ├── WarehouseError             → InvalidWarehouseIdError, InvalidWarehouseNameError
 ├── MovementError              → InvalidMovementIdError, InvalidMovementQuantityError,
 │                                InvalidMovementOccurredAtError, InvalidMovementWarehousesError,
-│                                InvalidMovementSelfTransferError, UnknownMovementArticleError
+│                                InvalidMovementSelfTransferError, InvalidMovementReasonError,
+│                                InvalidMovementReferenceError, MovementLotRequiredError,
+│                                MovementLotNotAllowedError, MovementReasonDirectionMismatchError,
+│                                UnknownMovementArticleError
 ├── StockError                 → InsufficientStockError
 ├── LotIdError                 → InvalidLotIdError
 └── ApplicationError           casos de uso, también error de negocio
@@ -117,6 +160,16 @@ después actuar.
   lo diga.
 - **Sin política de asignación de lote**: no hay FIFO/FEFO ni puerto que reparta una salida entre
   lotes. Declarar el lote es responsabilidad de quien registra el movimiento; el core no adivina.
+  Lo que sí decide el catálogo es **si el artículo se sigue por lote**, y eso el core lo exige, no
+  lo elige.
+- **El motivo explica el hecho y lo acota**: no reemplaza la deducción de la clase, porque el
+  sentido lo siguen diciendo los almacenes, pero un motivo incompatible con ese sentido es un
+  error. Una venta que aumenta existencia es un hecho que no existe, no un dato a corregir después.
+- **La referencia es opaca**: el core la guarda sin interpretarla. Si hay que validar contra el
+  documento de origen, eso es del sistema que lo emite, no del inventario.
+- **La política de lote es del catálogo, no del inventario**: `describe` responde existencia y
+  `lotPolicy` en una sola consulta, así el caso de uso no abre dos viajes contra otro proyecto por
+  el mismo hecho ni guarda una copia que se pueda desincronizar.
 - **`Quantity` es compartida**: la usan `Stock` y `Movement` porque un número que no puede ser una
   cantidad no es un problema de stock ni de movimiento, es un problema de la cantidad misma.
 - **El movimiento no declara su clase, la deduce el core**: solo destino es una entrada, solo
@@ -147,7 +200,7 @@ un movimiento, nunca a mano.
 
 | Puerto | Contrato |
 | --- | --- |
-| `ArticleCatalog` | `exists(articleId)`. Único punto por donde el core pregunta por el artículo: el catálogo es otro proyecto, así que solo pregunta si existe. |
+| `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
 | `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)` y `findByArticleAndWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByArticleAndWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
@@ -161,8 +214,8 @@ por caso de uso, porque cada operación necesita una sola.
 
 | Paso de `register` | Qué hace |
 | --- | --- |
-| 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
-| 2 | `articles.exists`, **fuera** de la transacción: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
+| 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Valida también el motivo, la referencia y la coherencia entre motivo y dirección. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
+| 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
 | 3 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de las identidades de `movement.effects` —almacén + lote—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote para la identidad que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
 
 Un traslado mueve del origen al destino la cantidad del lote declarado en cada lado; una entrada
@@ -182,7 +235,8 @@ fila o aislamiento serializable; el core no lo puede garantizar con una lectura.
 El DTO de un movimiento no dice qué se quiere hacer: **el motor lo deduce de los parámetros**. Solo
 destino es `inbound`, solo origen es `outbound`, los dos es `transfer`, y ninguno es inválido. El
 llamador describe el hecho —artículo, almacenes, cantidad, fecha— y no puede mentir sobre la
-intención.
+intención. El **motivo** no reemplaza esa deducción: dice *por qué* ocurre el hecho, no qué
+dirección tiene, y el core se encarga de que las dos cosas coincidan (§Motivo y referencia).
 
 `Movement.effects` es esa deducción hecha dato: la lista de almacén + lote + dirección, primero lo
 que sale y después lo que entra. El lote viaja en el efecto y no en `kind`: dos movimientos del
@@ -193,7 +247,7 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`insert`), 1 (`findMany`) y 1 (`saveMany`), todo dentro de la transacción | `{ status: 'recorded', movement, stocks }` o `{ status: 'alreadyRecorded', movement }` con el guardado. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) fuera de la transacción y, adentro, 1 (`insert`), 1 (`findMany`) y 1 (`saveMany`) | `{ status: 'recorded', movement, stocks }` o `{ status: 'alreadyRecorded', movement }` con el guardado. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
 
