@@ -463,12 +463,16 @@ test('rebuilding the history after registering the movements reproduces the stor
     describe: async (id) => ({ exists: true, lotPolicy: id.value === otherArticle ? 'required' : 'none' }),
   };
 
+  // La reconstruccion no depende de los minimos: este registro no declara ninguno.
+  const minimums = { findMany: async () => [] };
+
   for (const dto of [inbound, outbound, older, transfer, withLot]) {
     await MovementCommands.register(
       {
         movements: ledger.movements,
         stocks: ledger.stocks,
         articles,
+        minimums,
         unitOfWork: ledger.unitOfWork,
       },
       dto,

@@ -1,5 +1,14 @@
 export { StockRebuildError } from './errors.js';
-export type { StockKey, StockReader, StockRepository } from './ports.js';
+export type { StockMinimumKeyInput } from './minimums.js';
+export { StockMinimumCommands, StockMinimumQueries } from './minimums.js';
+export type {
+  StockKey,
+  StockMinimumKey,
+  StockMinimumReader,
+  StockMinimumWriter,
+  StockReader,
+  StockRepository,
+} from './ports.js';
 export { StockQueries } from './queries.js';
 export type { StockRebuildDependencies, StockRebuildResult } from './rebuild.js';
 export { StockRebuild } from './rebuild.js';

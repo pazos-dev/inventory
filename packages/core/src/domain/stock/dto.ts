@@ -11,3 +11,15 @@ export interface CreateStockDto {
   readonly lotId?: string | null;
   readonly quantity: number;
 }
+
+/**
+ * Datos crudos de un minimo de existencia: articulo, almacen y cantidad.
+ *
+ * La clave es articulo + almacen, sin lote: el minimo se mide contra el total del par. `minimum`
+ * en `0` y en `null` significan lo mismo —ese par no avisa— y la entidad normaliza el `0`.
+ */
+export interface StockMinimumDto {
+  readonly articleId: string;
+  readonly warehouseId: string;
+  readonly minimum: number | null;
+}

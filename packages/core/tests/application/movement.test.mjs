@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  ArticleId,
   Movement,
   MovementCommands,
   MovementError,
   MovementQueries,
+  Quantity,
   Stock,
   StockError,
+  StockMinimum,
+  WarehouseId,
 } from '../../dist/index.js';
 
 const occurredAt = new Date('2026-01-15T10:00:00.000Z');
@@ -59,6 +63,12 @@ function createLedger(initial = []) {
         return found === undefined ? [] : [found];
       });
     },
+    findByArticleAndWarehouse: async (articleId, warehouseId) =>
+      [...stocks.values()].filter(
+        (stock) =>
+          stock.articleId.value === articleId.value &&
+          stock.warehouseId.value === warehouseId.value,
+      ),
     saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
       stockCalls.saveMany += 1;
@@ -128,9 +138,48 @@ function createLedger(initial = []) {
   return { stocks: stockStore, movements: movementStore, unitOfWork };
 }
 
-function deps(initialStocks = [], knownArticles = ['ART-1'], lotPolicy = 'none') {
+/**
+ * Doble de los minimos, partido como el puerto. Cuenta las lecturas y guarda la ultima peticion:
+ * el registro tiene que preguntar una sola vez por todos los pares que toca.
+ */
+function createMinimums(initial = []) {
+  const pair = (articleId, warehouseId) => JSON.stringify([articleId, warehouseId]);
+  const stored = new Map(
+    initial.map((item) => [pair(item.articleId.value, item.warehouseId.value), item]),
+  );
+  let reads = 0;
+  let asked = [];
+
+  return {
+    findMany: async (keys) => {
+      reads += 1;
+      asked = keys;
+      return keys.flatMap(({ articleId, warehouseId }) => {
+        const found = stored.get(pair(articleId.value, warehouseId.value));
+        return found === undefined ? [] : [found];
+      });
+    },
+    reads: () => reads,
+    asked: () => asked,
+  };
+}
+
+function minimum(articleId, warehouseId, value) {
+  return new StockMinimum({ articleId, warehouseId, minimum: value });
+}
+
+function deps(
+  initialStocks = [],
+  knownArticles = ['ART-1'],
+  lotPolicy = 'none',
+  initialMinimums = [],
+) {
   const ledger = createLedger(initialStocks);
-  return { ...ledger, articles: createCatalog(knownArticles, lotPolicy) };
+  return {
+    ...ledger,
+    articles: createCatalog(knownArticles, lotPolicy),
+    minimums: createMinimums(initialMinimums),
+  };
 }
 
 function register(d, dto) {
@@ -139,6 +188,7 @@ function register(d, dto) {
       movements: d.movements,
       stocks: d.stocks,
       articles: d.articles,
+      minimums: d.minimums,
       unitOfWork: d.unitOfWork,
     },
     dto,
@@ -571,4 +621,180 @@ test('a transfer between two lots of one warehouse moves only those stocks', asy
   assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-2').quantity.value, 7);
+});
+
+test('a movement that takes the total below the minimum returns the alert', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 8)],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.alerts.length, 1);
+  const [alert] = result.alerts;
+  assert.ok(alert.articleId instanceof ArticleId);
+  assert.ok(alert.warehouseId instanceof WarehouseId);
+  assert.ok(alert.available instanceof Quantity);
+  assert.ok(alert.minimum instanceof Quantity);
+  assert.equal(alert.articleId.value, 'ART-1');
+  assert.equal(alert.warehouseId.value, 'WH-1');
+  assert.equal(alert.available.value, 6);
+  assert.equal(alert.minimum.value, 8);
+});
+
+test('a movement that leaves the total exactly at the minimum does not alert', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 8)],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+    quantity: 2,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.stocks[0].quantity.value, 8);
+  assert.deepEqual(result.alerts, []);
+});
+
+test('a minimum of null never alerts', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', null)],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+    quantity: 9,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.stocks[0].quantity.value, 1);
+  assert.deepEqual(result.alerts, []);
+});
+
+test('the alert compares the sum of the lots of the warehouse', async () => {
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-3', quantity: 10 }),
+    ],
+    undefined,
+    'required',
+    [minimum('ART-1', 'WH-1', 20)],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: null,
+    quantity: 6,
+  });
+
+  assert.equal(result.status, 'recorded');
+  // El lote que salio queda por debajo del minimo, pero la suma del par (4 + 10 + 10) lo alcanza.
+  assert.equal(result.stocks[0].quantity.value, 4);
+  assert.deepEqual(result.alerts, []);
+});
+
+test('a replay carries no alerts and does not ask the minimums again', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 8)],
+  );
+  const saleDto = {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+    quantity: 4,
+  };
+
+  const first = await register(d, saleDto);
+  const second = await register(d, saleDto);
+
+  assert.equal(first.alerts.length, 1);
+  assert.equal(second.status, 'alreadyRecorded');
+  assert.equal('alerts' in second, false);
+  assert.equal(d.minimums.reads(), 1);
+});
+
+test('the minimums are asked once per registration with every affected pair', async () => {
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', quantity: 3 }),
+    ],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 8)],
+  );
+
+  await register(d, {
+    ...enteringDto,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: 'WH-2',
+    quantity: 4,
+  });
+
+  assert.equal(d.minimums.reads(), 1);
+  assert.deepEqual(
+    d.minimums.asked().map((pair) => `${pair.articleId.value}|${pair.warehouseId.value}`).sort(),
+    ['ART-1|WH-1', 'ART-1|WH-2'],
+  );
+});
+
+test('a transfer between two lots of one warehouse asks that pair once and alerts once', async () => {
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-2', quantity: 3 }),
+    ],
+    undefined,
+    'required',
+    [minimum('ART-1', 'WH-1', 20)],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    destinationWarehouseId: 'WH-1',
+    destinationLotId: 'LOT-2',
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.minimums.asked().length, 1);
+  assert.equal(result.alerts.length, 1);
+  assert.equal(result.alerts[0].available.value, 13);
+  assert.equal(result.alerts[0].minimum.value, 20);
 });

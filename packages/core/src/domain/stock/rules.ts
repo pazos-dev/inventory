@@ -1,4 +1,5 @@
-import type { Quantity } from '../shared/value-objects/quantity.js';
+import { NumberRules } from '../shared/rules/number.js';
+import { Quantity } from '../shared/value-objects/quantity.js';
 import { StockError } from './errors.js';
 import { LotId } from './value-objects/lot-id.js';
 
@@ -17,6 +18,28 @@ export class StockRules {
     }
 
     return available.subtract(requested);
+  }
+
+  /**
+   * Minimo declarado o ninguno: `0` y `null` son lo mismo, asi hay una sola forma de decir que el
+   * par no avisa. Un numero que no puede ser una cantidad falla en vez de quedar como un minimo
+   * que nunca se alcanza.
+   */
+  static minimumOrNull(value: number | null): Quantity | null {
+    if (value === null || value === 0) {
+      return null;
+    }
+
+    if (!NumberRules.isNonNegativeInteger(value)) {
+      throw StockError.invalidMinimum();
+    }
+
+    return new Quantity(value);
+  }
+
+  /** El minimo se cumple cuando el total del par lo alcanza: justo en el minimo no hay aviso. */
+  static isBelowMinimum(available: Quantity, minimum: Quantity): boolean {
+    return available.value < minimum.value;
   }
 
   /** Lote presente o ausente: `null` y `undefined` son "sin lote"; el resto se valida como lote. */

@@ -14,6 +14,13 @@ export class StockError extends DomainError {
       'InsufficientStockError',
     );
   }
+
+  /** Un minimo que no puede ser una cantidad no se guarda a medias: se rechaza al construirlo. */
+  static invalidMinimum(
+    message = 'stock minimum must be a non-negative safe integer',
+  ): StockError {
+    return new StockError(message, 'InvalidStockMinimumError');
+  }
 }
 
 /**

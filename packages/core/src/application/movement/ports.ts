@@ -1,6 +1,6 @@
 import type { LotPolicy, Movement, MovementId } from '../../domain/movement/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
-import type { StockRepository } from '../stock/index.js';
+import type { StockMinimumReader, StockRepository } from '../stock/index.js';
 import type { PageQuery } from '../shared/index.js';
 
 /** Lo que el inventario necesita del catalogo, en una sola respuesta: existencia y politica de lote. */
@@ -63,5 +63,6 @@ export interface MovementDependencies {
   readonly movements: MovementWriter;
   readonly stocks: StockRepository;
   readonly articles: ArticleCatalog;
+  readonly minimums: StockMinimumReader;
   readonly unitOfWork: UnitOfWork;
 }

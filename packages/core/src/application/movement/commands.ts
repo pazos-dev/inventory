@@ -1,13 +1,34 @@
 import { Movement, MovementError, type CreateMovementDto } from '../../domain/movement/index.js';
 import { MovementRules, type StockEffect } from '../../domain/movement/rules.js';
 import type { ArticleId } from '../../domain/shared/index.js';
+import { Quantity } from '../../domain/shared/value-objects/quantity.js';
 import { Stock } from '../../domain/stock/index.js';
-import type { StockKey } from '../stock/index.js';
+import { StockRules } from '../../domain/stock/rules.js';
+import type { WarehouseId } from '../../domain/warehouse/index.js';
+import type { StockKey, StockMinimumKey, StockReader } from '../stock/index.js';
 import type { MovementDependencies } from './ports.js';
+
+/**
+ * Aviso de minimo: el total del par articulo + almacen quedo por debajo del minimo.
+ *
+ * Viaja en el resultado del registro, no como efecto lateral: quien registra el hecho se entera en
+ * la misma respuesta y el core no necesita notificar a nadie.
+ */
+export interface StockMinimumAlert {
+  readonly articleId: ArticleId;
+  readonly warehouseId: WarehouseId;
+  readonly available: Quantity;
+  readonly minimum: Quantity;
+}
 
 /** Registrar dos veces el mismo hecho no aplica el efecto dos veces: el estado lo dice. */
 export type MovementRegistration =
-  | { readonly status: 'recorded'; readonly movement: Movement; readonly stocks: readonly Stock[] }
+  | {
+      readonly status: 'recorded';
+      readonly movement: Movement;
+      readonly stocks: readonly Stock[];
+      readonly alerts: readonly StockMinimumAlert[];
+    }
   | { readonly status: 'alreadyRecorded'; readonly movement: Movement };
 
 /** Clave de lectura de un efecto: la identidad completa de la existencia que va a tocar. */
@@ -22,6 +43,72 @@ function identity(entry: StockKey): string {
     entry.warehouseId.value,
     entry.lotId?.value ?? null,
   ]);
+}
+
+/** Clave en memoria del par articulo + almacen: el minimo no distingue lotes. */
+function pairKey(articleId: ArticleId, warehouseId: WarehouseId): string {
+  return JSON.stringify([articleId.value, warehouseId.value]);
+}
+
+/** Pares que el movimiento toca, sin repetir: un traslado entre lotes de un almacen toca uno solo. */
+function affectedPairs(movement: Movement): readonly StockMinimumKey[] {
+  const pairs = new Map<string, StockMinimumKey>();
+
+  for (const effect of movement.effects) {
+    pairs.set(pairKey(movement.articleId, effect.warehouseId), {
+      articleId: movement.articleId,
+      warehouseId: effect.warehouseId,
+    });
+  }
+
+  return [...pairs.values()];
+}
+
+/** Total del par: los lotes que el movimiento no toco siguen contando para el minimo. */
+async function pairTotal(
+  reader: StockReader,
+  articleId: ArticleId,
+  warehouseId: WarehouseId,
+): Promise<Quantity> {
+  const stocks = await reader.findByArticleAndWarehouse(articleId, warehouseId);
+
+  return stocks.reduce((total, stock) => total.add(stock.quantity), new Quantity(0));
+}
+
+/**
+ * Avisos de los minimos de los pares que el movimiento toco, en una sola lectura de minimos.
+ *
+ * Se calcula despues de escribir porque dentro de la transaccion la lectura devuelve lo que el
+ * movimiento dejo: asi el total del par sale del guardado y no hay que recomponerlo aca. Un par sin
+ * minimo no avisa, y estar justo en el minimo tampoco.
+ */
+async function minimumAlerts(
+  deps: MovementDependencies,
+  movement: Movement,
+): Promise<readonly StockMinimumAlert[]> {
+  const minimums = await deps.minimums.findMany(affectedPairs(movement));
+  const alerts: StockMinimumAlert[] = [];
+
+  for (const minimum of minimums) {
+    const threshold = minimum.minimum;
+
+    if (threshold === null) {
+      continue;
+    }
+
+    const available = await pairTotal(deps.stocks, movement.articleId, minimum.warehouseId);
+
+    if (StockRules.isBelowMinimum(available, threshold)) {
+      alerts.push({
+        articleId: minimum.articleId,
+        warehouseId: minimum.warehouseId,
+        available,
+        minimum: threshold,
+      });
+    }
+  }
+
+  return alerts;
 }
 
 export class MovementCommands {
@@ -67,7 +154,9 @@ export class MovementCommands {
 
       await deps.stocks.saveMany(stocks);
 
-      return { status: 'recorded', movement, stocks };
+      const alerts = await minimumAlerts(deps, movement);
+
+      return { status: 'recorded', movement, stocks, alerts };
     });
   }
 }

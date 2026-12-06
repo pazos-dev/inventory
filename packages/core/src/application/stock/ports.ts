@@ -1,5 +1,5 @@
 import type { ArticleId } from '../../domain/shared/index.js';
-import type { LotId, Stock } from '../../domain/stock/index.js';
+import type { LotId, Stock, StockMinimum } from '../../domain/stock/index.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
 
 /**
@@ -54,4 +54,35 @@ export interface StockRepository extends StockReader {
    * hacer que el guardado y el historial digan lo mismo, asi que la reconstruccion la necesita.
    */
   replaceAll(stocks: readonly Stock[]): Promise<void>;
+}
+
+/**
+ * Clave de un minimo: articulo + almacen, sin lote.
+ *
+ * El minimo se mide contra el total del par, asi que el lote no forma parte de su identidad: un
+ * articulo con tres lotes en un almacen tiene un solo minimo.
+ */
+export interface StockMinimumKey {
+  readonly articleId: ArticleId;
+  readonly warehouseId: WarehouseId;
+}
+
+/**
+ * Lectura de minimos: solo los que existen.
+ *
+ * `findMany` es en lote porque un movimiento toca varios pares y el registro no puede pagar un
+ * viaje por cada uno. El par sin minimo no es un error: simplemente no aparece en la respuesta.
+ */
+export interface StockMinimumReader {
+  findMany(keys: readonly StockMinimumKey[]): Promise<readonly StockMinimum[]>;
+}
+
+/**
+ * Escritura de minimos por la clave del par.
+ *
+ * `save` es un upsert, no un alta: la identidad es articulo + almacen y no hay un id que elegir.
+ */
+export interface StockMinimumWriter {
+  save(minimum: StockMinimum): Promise<void>;
+  remove(key: StockMinimumKey): Promise<void>;
 }

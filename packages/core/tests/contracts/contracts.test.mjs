@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   movementReaderContract,
   movementWriterContract,
+  stockMinimumReaderContract,
   stockReaderContract,
   stockRepositoryContract,
   unitOfWorkContract,
@@ -101,7 +102,34 @@ function createStockRepository(initial = []) {
       stocks.clear();
       await write(batch);
     },
-    seedStocks: write,
+    seedMinimums: write,
+  };
+}
+
+function createStockMinimums(initial = []) {
+  const pairKey = (articleId, warehouseId) => JSON.stringify([articleId, warehouseId]);
+  const minimums = new Map(
+    initial.map((minimum) => [pairKey(minimum.articleId.value, minimum.warehouseId.value), minimum]),
+  );
+  const save = async (minimum) => {
+    minimums.set(pairKey(minimum.articleId.value, minimum.warehouseId.value), minimum);
+  };
+
+  return {
+    findMany: async (keys) =>
+      keys.flatMap(({ articleId, warehouseId }) => {
+        const found = minimums.get(pairKey(articleId.value, warehouseId.value));
+        return found === undefined ? [] : [found];
+      }),
+    save,
+    remove: async ({ articleId, warehouseId }) => {
+      minimums.delete(pairKey(articleId.value, warehouseId.value));
+    },
+    seedMinimums: async (batch) => {
+      for (const minimum of batch) {
+        await save(minimum);
+      }
+    },
   };
 }
 
@@ -167,17 +195,19 @@ movementReaderContract({
 
 stockRepositoryContract({
   createRepository: createStockRepository,
-  seedStocks: async (repository, stocks) => {
-    await repository.seedStocks(stocks);
+  seedMinimums: async (repository, stocks) => {
+    await repository.seedMinimums(stocks);
   },
 });
 
 stockReaderContract({
   createReader: createStockRepository,
-  seedStocks: async (reader, stocks) => {
-    await reader.seedStocks(stocks);
+  seedMinimums: async (reader, stocks) => {
+    await reader.seedMinimums(stocks);
   },
 });
+
+stockMinimumReaderContract({ createReader: createStockMinimums });
 
 warehouseWriterContract({ createWriter: createWarehouseWriter });
 
@@ -188,12 +218,13 @@ warehouseReaderContract({
 
 unitOfWorkContract({ createUnitOfWork, requests: () => unitOfWorkRequests });
 
-test('the contracts subpath exposes exactly the seven suites', async () => {
+test('the contracts subpath exposes exactly the eight suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');
 
   assert.deepEqual(Object.keys(contracts).sort(), [
     'movementReaderContract',
     'movementWriterContract',
+    'stockMinimumReaderContract',
     'stockReaderContract',
     'stockRepositoryContract',
     'unitOfWorkContract',

@@ -15,6 +15,7 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | `Warehouse` | Implementada | Identidad y nombre obligatorios. El nombre se recorta y conserva su grafía; no se exige unicidad. Igualdad por identidad. |
 | `Movement` | Implementada | Identidad propia, artículo, **motivo**, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote de cada lado lo declara quien registra el hecho, y si el artículo se sigue por lote lo dice el catálogo. El **motivo** es obligatorio y acota las direcciones posibles; la **referencia** es opaca y opcional. |
 | `Stock` | Implementada | Identidad = artículo + almacén + lote; la cantidad no la define. El lote es opcional y `null` es la existencia **sin** lote, una existencia válida y distinta de las que sí tienen lote. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
+| `StockMinimum` | Implementada | Identidad = **artículo + almacén**, sin lote: el mínimo se mide contra el total del par. `minimum` es `Quantity | null`, `0` se normaliza a `null` y un mínimo negativo, fraccionario o `NaN` es `InvalidStockMinimumError`. Igualdad por identidad. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
 `Movement` = movimiento, `Stock` = existencia.
@@ -50,6 +51,33 @@ Si un artículo se sigue por lote lo decide **el catálogo**, no el inventario. 
 La regla es `MovementRules.assertLotPolicy(effects, policy)` y la aplica el caso de uso con el dato
 que ya trajo del catálogo, antes de abrir la transacción. En un traslado «todos los efectos» son los
 dos lados: origen y destino, cada uno con su lote.
+
+### Stock mínimo por artículo y almacén
+
+El mínimo de existencia es **opcional** y se guarda por **artículo + almacén**, nunca por lote: un
+artículo con tres lotes en un almacén tiene un solo mínimo, y la comparación usa la **suma** de los
+tres. `StockMinimum` es la entidad —`articleId`, `warehouseId` y `minimum: Quantity | null`— y su
+igualdad es la del par.
+
+`0` y `null` significan lo mismo —ese par no avisa— y el constructor normaliza `0` a `null`, así hay
+una sola forma de decir «sin mínimo». Un mínimo negativo, fraccionario o `NaN` no es un mínimo:
+falla con `InvalidStockMinimumError` al construir la entidad, en vez de quedar guardado como un
+aviso que nunca se cumple. El par que no tiene mínimo simplemente no existe para el inventario: no
+es un error ni un cero implícito.
+
+El aviso se dispara con la regla **estrictamente por debajo** (`total < mínimo`): estar justo en el
+mínimo alcanza y no avisa. La regla es del dominio (`StockRules.isBelowMinimum`) y la aplica el
+registro del movimiento, que devuelve los avisos en su propio resultado:
+
+```ts
+{ status: 'recorded', movement, stocks, alerts: readonly StockMinimumAlert[] }
+// StockMinimumAlert = { articleId, warehouseId, available, minimum }
+```
+
+**El aviso viaja en el resultado**, no por un canal lateral: quien registra el hecho se entera en la
+misma respuesta y el core no notifica a nadie. `available` es el total del par después del
+movimiento y `minimum` el mínimo con el que se comparó. Una repetición (`alreadyRecorded`) no cambió
+nada, así que **no lleva avisos** y ni siquiera pregunta por los mínimos.
 
 ### Motivo y referencia
 
@@ -102,7 +130,7 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 │                                InvalidMovementReferenceError, MovementLotRequiredError,
 │                                MovementLotNotAllowedError, MovementReasonDirectionMismatchError,
 │                                UnknownMovementArticleError
-├── StockError                 → InsufficientStockError
+├── StockError                 → InsufficientStockError, InvalidStockMinimumError
 ├── LotIdError                 → InvalidLotIdError
 └── ApplicationError           casos de uso, también error de negocio
     ├── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
@@ -191,14 +219,17 @@ Un caso de uso orquesta: valida construyendo la entidad, resuelve lo que el domi
 —preguntar al catálogo, abrir una transacción, pedir una página— y escribe por los puertos. Nunca
 repite una regla del agregado.
 
-Hoy hay tres conceptos con casos de uso, todos partidos por intención. `MovementCommands.register`
+Hoy hay cuatro conceptos con casos de uso, partidos por intención. `MovementCommands.register`
 registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
 donde el hecho del historial y la existencia que lo refleja se escriben juntos, y por eso el único
 que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
 borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
 `StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
-un movimiento, nunca a mano. `StockRebuild` no es un comando de negocio sino una operación de
-mantenimiento (§Reconstruir la existencia desde el historial): recalcula la existencia desde el
+un movimiento, nunca a mano. `StockMinimumCommands` y `StockMinimumQueries` son los comandos y las
+consultas del mínimo por artículo + almacén (§Stock mínimo por artículo y almacén): `set` es un
+upsert, `remove` borra por el par y las consultas leen uno o muchos pares. `StockRebuild` no es un
+comando de negocio sino una operación de mantenimiento (§Reconstruir la existencia desde el
+historial): recalcula la existencia desde el
 historial que ya existe, así que tampoco la edita a mano.
 
 | Puerto | Contrato |
@@ -208,18 +239,22 @@ historial que ya existe, así que tampoco la edita a mano.
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)` y `findByArticleAndWarehouse(articleId, warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote incluido, `null` para la existencia sin lote— y devuelve solo las existencias que ya están; `findByArticleAndWarehouse` devuelve todas las del par articulo + almacén, una por lote, sin orden garantizado y `[]` cuando no hay ninguna. |
 | `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
+| `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
+| `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
 | `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
 
-El movimiento inyecta los cuatro juntos como `MovementDependencies`; el almacén inyecta una estrategia
-por caso de uso, porque cada operación necesita una sola.
+El movimiento inyecta los cinco juntos —historial, existencias, catálogo, mínimos y unidad de
+trabajo— como `MovementDependencies`; el almacén inyecta una estrategia por caso de uso, porque
+cada operación necesita una sola.
 
 | Paso de `register` | Qué hace |
 | --- | --- |
 | 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Valida también el motivo, la referencia y la coherencia entre motivo y dirección. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
 | 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
 | 3 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de las identidades de `movement.effects` —almacén + lote—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote para la identidad que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
+| 4 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y suma por par lo guardado con `findByArticleAndWarehouse` —los lotes que no cambiaron siguen contando—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
 
 Un traslado mueve del origen al destino la cantidad del lote declarado en cada lado; una entrada
 crea la existencia de ese lote si no existía; una salida que pide más de lo que ese lote tiene falla
@@ -250,7 +285,7 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) fuera de la transacción y, adentro, 1 (`insert`), 1 (`findMany`) y 1 (`saveMany`) | `{ status: 'recorded', movement, stocks }` o `{ status: 'alreadyRecorded', movement }` con el guardado. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) fuera de la transacción y, adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`) y 1 (`minimums.findMany`), más una lectura del par (`findByArticleAndWarehouse`) por cada mínimo que existe | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
 
@@ -375,10 +410,12 @@ contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte 
 `node:test` y no es parte del núcleo embebible. La fábrica tiene que devolver un adaptador nuevo y
 vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
 elementos —el del movimiento acepta otra lista, que es como el caso del orden siembra su propia
-historia—, y el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas
-las existencias que los casos leen. La unidad de trabajo acepta además `requests` —**obligatorio**—, que
-devuelve las peticiones recibidas por `run`: con ese gancho la suite verifica que la petición de
-aislamiento del llamador llega hasta el motor, y un adaptador que la descarte falla el contrato.
+historia—, el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas las
+existencias que los casos leen y el lector de mínimos usa el mismo gancho —ahora con mínimos— o el
+`save` del adaptador cuando también escribe. La unidad de trabajo acepta además `requests`
+—**obligatorio**—, que devuelve las peticiones recibidas por `run`: con ese gancho la suite verifica
+que la petición de aislamiento del llamador llega hasta el motor, y un adaptador que la descarte
+falla el contrato.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';
