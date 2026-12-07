@@ -56,7 +56,8 @@ function createLedger(initial = []) {
   );
   let movements = new Map();
   let calls = { insert: 0, findById: 0 };
-  let stockCalls = { findMany: 0, saveMany: 0 };
+  let stockCalls = { findMany: 0, findByArticle: 0, findByPairs: 0, saveMany: 0 };
+  let readPairs = [];
   let asked = null;
 
   const stockStore = {
@@ -70,13 +71,27 @@ function createLedger(initial = []) {
         return found === undefined ? [] : [found];
       });
     },
-    findByArticle: async (articleId, filter) =>
-      [...stocks.values()].filter(
+    findByArticle: async (articleId, filter) => {
+      stockCalls.findByArticle += 1;
+      return [...stocks.values()].filter(
         (stock) =>
           stock.articleId.value === articleId.value &&
           (filter?.warehouseId === undefined ||
             stock.warehouseId.value === filter.warehouseId.value),
-      ),
+      );
+    },
+    findByPairs: async (pairs) => {
+      assert.ok(transaction.depth > 0, 'a stock is only read inside the unit of work');
+      stockCalls.findByPairs += 1;
+      readPairs = pairs;
+      return [...stocks.values()].filter((stock) =>
+        pairs.some(
+          (pair) =>
+            stock.articleId.value === pair.articleId.value &&
+            stock.warehouseId.value === pair.warehouseId.value,
+        ),
+      );
+    },
     saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
       stockCalls.saveMany += 1;
@@ -96,6 +111,7 @@ function createLedger(initial = []) {
       stocks.get(key(articleId, warehouseId, lotId, locationId)) ?? null,
     size: () => stocks.size,
     calls: () => stockCalls,
+    pairsAsked: () => readPairs,
     snapshot: () => new Map(stocks),
     restore: (snapshot) => {
       stocks = new Map(snapshot);
@@ -292,7 +308,12 @@ test('a transfer reads the stocks once and writes them once', async () => {
     quantity: 4,
   });
 
-  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 1,
+    findByArticle: 0,
+    findByPairs: 0,
+    saveMany: 1,
+  });
 });
 
 test('a movement without enough stock is rejected and stores nothing', async () => {
@@ -459,7 +480,12 @@ test('a transfer with lots reads once and writes once', async () => {
   });
 
   assert.equal(result.status, 'recorded');
-  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 1,
+    findByArticle: 0,
+    findByPairs: 0,
+    saveMany: 1,
+  });
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
   assert.equal(d.stocks.get('ART-1', 'WH-2', 'LOT-2').quantity.value, 7);
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-2').quantity.value, 20);
@@ -651,7 +677,12 @@ test('a transfer between two lots of one warehouse moves only those stocks', asy
 
   assert.equal(result.status, 'recorded');
   assert.equal(result.movement.kind, 'transfer');
-  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 1,
+    findByArticle: 0,
+    findByPairs: 0,
+    saveMany: 1,
+  });
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-2').quantity.value, 7);
 });
@@ -804,6 +835,47 @@ test('the minimums are asked once per registration with every affected pair', as
   );
 });
 
+test('a movement that touches two pairs reads the stock of both in one call', async () => {
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', quantity: 3 }),
+    ],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 8), minimum('ART-1', 'WH-2', 20)],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: 'WH-2',
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  // Los dos pares se leen juntos: antes eran dos `findByArticle`, uno por par con minimo.
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 1,
+    findByArticle: 0,
+    findByPairs: 1,
+    saveMany: 1,
+  });
+  assert.deepEqual(
+    d.stocks
+      .pairsAsked()
+      .map((pair) => `${pair.articleId.value}|${pair.warehouseId.value}`)
+      .sort(),
+    ['ART-1|WH-1', 'ART-1|WH-2'],
+  );
+  // Los dos totales salen de esa lectura: 6 de WH-1 y 7 de WH-2, los dos por debajo de su minimo.
+  assert.deepEqual(
+    result.alerts.map((alert) => `${alert.warehouseId.value}|${alert.available.value}`),
+    ['WH-1|6', 'WH-2|7'],
+  );
+});
+
 test('a transfer between two lots of one warehouse asks that pair once and alerts once', async () => {
   const d = deps(
     [
@@ -908,7 +980,12 @@ test('a transfer between two locations of one warehouse reads once and writes on
 
   assert.equal(result.status, 'recorded');
   assert.equal(result.movement.kind, 'transfer');
-  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 1,
+    findByArticle: 0,
+    findByPairs: 0,
+    saveMany: 1,
+  });
   assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-1').quantity.value, 6);
   assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-2').quantity.value, 7);
 });
@@ -936,7 +1013,13 @@ test('an unknown location is rejected before the transaction and never touches t
   };
   const untouched = {
     ...d,
-    stocks: { ...d.stocks, findMany: refuse, saveMany: refuse, findByArticle: refuse },
+    stocks: {
+      ...d.stocks,
+      findMany: refuse,
+      findByArticle: refuse,
+      findByPairs: refuse,
+      saveMany: refuse,
+    },
   };
 
   await assert.rejects(
@@ -948,7 +1031,12 @@ test('an unknown location is rejected before the transaction and never touches t
   );
 
   assert.equal(d.movements.size(), 0);
-  assert.deepEqual(d.stocks.calls(), { findMany: 0, saveMany: 0 });
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 0,
+    findByArticle: 0,
+    findByPairs: 0,
+    saveMany: 0,
+  });
   assert.equal(d.stocks.size(), 0);
 });
 

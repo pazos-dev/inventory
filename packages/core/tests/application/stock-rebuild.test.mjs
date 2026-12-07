@@ -117,6 +117,13 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
           (filter?.warehouseId === undefined || item.warehouseId.equals(filter.warehouseId)),
       );
     },
+    findByPairs: async (pairs) =>
+      [...stored.values()].filter((item) =>
+        pairs.some(
+          (pair) =>
+            item.articleId.equals(pair.articleId) && item.warehouseId.equals(pair.warehouseId),
+        ),
+      ),
     saveMany: async (batch) => {
       calls.saveMany += 1;
       if (refuseWrite) {
@@ -565,6 +572,13 @@ function createLedger() {
         (item) =>
           item.articleId.equals(articleId) &&
           (filter?.warehouseId === undefined || item.warehouseId.equals(filter.warehouseId)),
+      ),
+    findByPairs: async (pairs) =>
+      [...stocks.values()].filter((item) =>
+        pairs.some(
+          (pair) =>
+            item.articleId.equals(pair.articleId) && item.warehouseId.equals(pair.warehouseId),
+        ),
       ),
     saveMany: async (batch) => {
       for (const item of batch) {

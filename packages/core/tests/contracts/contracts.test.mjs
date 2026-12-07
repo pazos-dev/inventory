@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  articleCatalogContract,
+  locationDirectoryContract,
   locationReaderContract,
   locationWriterContract,
   movementReaderContract,
   movementWriterContract,
   stockMinimumReaderContract,
+  stockMinimumWriterContract,
   stockReaderContract,
   stockRepositoryContract,
   unitOfWorkContract,
@@ -69,6 +72,18 @@ function createMovementReader(seed) {
   };
 }
 
+/** Catalogo de otro motor: solo sabe si el articulo existe y con que politica de lote. */
+function createArticleCatalog(seed = []) {
+  const articles = new Map(seed.map((item) => [item.articleId, item.lotPolicy]));
+
+  return {
+    describe: async (id) => ({
+      exists: articles.has(id.value),
+      lotPolicy: articles.get(id.value) ?? 'none',
+    }),
+  };
+}
+
 function createStockRepository(initial = []) {
   const key = (stock) =>
     stockKey(
@@ -108,6 +123,14 @@ function createStockRepository(initial = []) {
       ),
     findByLocation: async (locationId) =>
       [...stocks.values()].filter((stock) => stock.locationId?.value === locationId.value),
+    findByPairs: async (pairs) =>
+      [...stocks.values()].filter((stock) =>
+        pairs.some(
+          (pair) =>
+            stock.articleId.value === pair.articleId.value &&
+            stock.warehouseId.value === pair.warehouseId.value,
+        ),
+      ),
     saveMany: write,
     replaceAll: async (batch) => {
       stocks.clear();
@@ -142,6 +165,13 @@ function createStockMinimums(initial = []) {
       }
     },
   };
+}
+
+/** Escritor y lector sobre el mismo guardado: el minimo guardado se lee por el puerto de lectura. */
+function createMinimumHarness() {
+  const minimums = createStockMinimums();
+
+  return { writer: minimums, reader: minimums };
 }
 
 function createWarehouseWriter() {
@@ -211,6 +241,21 @@ function createLocationStore() {
   };
 }
 
+/** Directorio de ubicaciones: solo sabe si el par almacen + ubicacion existe. */
+function createLocationDirectory() {
+  const places = new Set();
+
+  return {
+    existsIn: async (warehouseId, locationId) =>
+      places.has(JSON.stringify([warehouseId.value, locationId.value])),
+    seedLocations: async (batch) => {
+      for (const location of batch) {
+        places.add(JSON.stringify([location.warehouseId.value, location.id.value]));
+      }
+    },
+  };
+}
+
 const unitOfWorkRequests = [];
 
 function createUnitOfWork() {
@@ -254,6 +299,10 @@ stockReaderContract({
 
 stockMinimumReaderContract({ createReader: createStockMinimums });
 
+stockMinimumWriterContract({ createHarness: createMinimumHarness });
+
+articleCatalogContract({ createCatalog: createArticleCatalog });
+
 warehouseWriterContract({ createWriter: createWarehouseWriter });
 
 warehouseReaderContract({
@@ -262,6 +311,13 @@ warehouseReaderContract({
 });
 
 locationWriterContract({ createWriter: () => createLocationStore() });
+
+locationDirectoryContract({
+  createDirectory: () => createLocationDirectory(),
+  seedLocations: async (directory, locations) => {
+    await directory.seedLocations(locations);
+  },
+});
 
 locationReaderContract({
   createReader: () => createLocationStore(),
@@ -272,15 +328,18 @@ locationReaderContract({
 
 unitOfWorkContract({ createUnitOfWork, requests: () => unitOfWorkRequests });
 
-test('the contracts subpath exposes exactly the ten suites', async () => {
+test('the contracts subpath exposes exactly the thirteen suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');
 
   assert.deepEqual(Object.keys(contracts).sort(), [
+    'articleCatalogContract',
+    'locationDirectoryContract',
     'locationReaderContract',
     'locationWriterContract',
     'movementReaderContract',
     'movementWriterContract',
     'stockMinimumReaderContract',
+    'stockMinimumWriterContract',
     'stockReaderContract',
     'stockRepositoryContract',
     'unitOfWorkContract',

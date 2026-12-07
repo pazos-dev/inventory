@@ -63,6 +63,13 @@ function createStore(initial = []) {
           (filter?.locationId === undefined || item.locationId?.equals(filter.locationId) === true),
       );
     },
+    findByPairs: async (pairs) =>
+      [...stocks.values()].filter((item) =>
+        pairs.some(
+          (pair) =>
+            item.articleId.equals(pair.articleId) && item.warehouseId.equals(pair.warehouseId),
+        ),
+      ),
   };
 
   const repository = {
@@ -84,7 +91,7 @@ function createForbiddenReader() {
     throw new Error('the reader must not be asked with an invalid identity');
   };
 
-  return { findMany: refuse, findByArticle: refuse };
+  return { findMany: refuse, findByArticle: refuse, findByPairs: refuse };
 }
 
 function seededStore() {

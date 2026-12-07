@@ -31,15 +31,36 @@ export interface StockFilter {
 }
 
 /**
+ * Par articulo + almacen, sin lote: la clave del minimo y la de la lectura por pares.
+ *
+ * El lote no forma parte del par porque el minimo se mide contra el total del almacen, asi que la
+ * lectura por pares tambien cruza los lotes.
+ */
+export interface StockPair {
+  readonly articleId: ArticleId;
+  readonly warehouseId: WarehouseId;
+}
+
+/**
  * Lectura de existencias, sin ninguna forma de escribir.
  *
  * `findMany` pide la identidad completa porque el movimiento ya sabe que lote toca, lote incluido.
- * `findByArticle` es la lectura por articulo, con filtros opcionales, y `findByLocation` la lectura
- * por ubicacion, que es la que decide si una ubicacion todavia guarda existencias.
+ * `findByPairs` pide varios pares articulo + almacen en un solo viaje, `findByArticle` es la lectura
+ * por articulo, con filtros opcionales, y `findByLocation` la lectura por ubicacion, que es la que
+ * decide si una ubicacion todavia guarda existencias.
  */
 export interface StockReader {
   /** Solo las existencias que ya estan: la que falta no existe todavia, no es un error. */
   findMany(keys: readonly StockKey[]): Promise<readonly Stock[]>;
+
+  /**
+   * Varios pares articulo + almacen en **una sola** lectura, para que un movimiento no pregunte una
+   * vez por cada par que toca; sin pares la respuesta es nada.
+   *
+   * Devuelve todas las existencias de esos pares, de cualquier lote y ubicacion, sin orden
+   * garantizado: sumar por par es cosa de quien pregunta.
+   */
+  findByPairs(pairs: readonly StockPair[]): Promise<readonly Stock[]>;
 
   /**
    * Una existencia por lote y ubicacion, sin orden garantizado; el articulo o el filtro que no
@@ -85,7 +106,8 @@ export interface StockRepository extends StockReader {
  * Clave de un minimo: articulo + almacen, sin lote.
  *
  * El minimo se mide contra el total del par, asi que el lote no forma parte de su identidad: un
- * articulo con tres lotes en un almacen tiene un solo minimo.
+ * articulo con tres lotes en un almacen tiene un solo minimo. Es el mismo par que lee `findByPairs`,
+ * con nombre propio porque es el de otro puerto.
  */
 export interface StockMinimumKey {
   readonly articleId: ArticleId;

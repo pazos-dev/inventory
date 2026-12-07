@@ -60,6 +60,16 @@ function sortedLabels(stocks: readonly Stock[]): readonly string[] {
   return stocks.map(label).sort();
 }
 
+/** Articulo, almacen, lote, ubicacion y cantidad: el set exacto que devuelve un filtro. */
+function describeArticleStocks(stocks: readonly Stock[]): readonly string[] {
+  return stocks
+    .map(
+      (saved) =>
+        `${saved.articleId.value}|${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.locationId?.value ?? 'none'}|${saved.quantity.value}`,
+    )
+    .sort();
+}
+
 export function stockReaderContract({
   createReader,
   seedStocks,
@@ -234,6 +244,60 @@ export function stockReaderContract({
         `${article.value}|${lot.value}|7`,
         `${otherArticle.value}|${otherLot.value}|13`,
       ].sort(),
+    );
+    equal(empty.length, 0);
+  });
+
+  test('stock reader narrows the article by location and by location together with a warehouse', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, lot, 5, location),
+      stock(article, first, otherLot, 7, location),
+      stock(article, first, lot, 11, otherLocation),
+      stock(article, first, null, 13),
+      stock(article, second, lot, 17),
+      stock(otherArticle, first, otherLot, 19, location),
+    ]);
+
+    const warehouse = await reader.findByArticle(article, { warehouseId: first });
+    const located = await reader.findByArticle(article, { locationId: location });
+    const pair = await reader.findByArticle(article, { warehouseId: first, locationId: location });
+    const elsewhere = await reader.findByArticle(article, {
+      warehouseId: second,
+      locationId: location,
+    });
+
+    equal(warehouse.length, 4);
+    // La ubicacion sola ya deja afuera la otra ubicacion, la existencia sin ubicar y el articulo de al lado.
+    deepEqual(describeArticleStocks(located), [
+      `${article.value}|${first.value}|${lot.value}|${location.value}|5`,
+      `${article.value}|${first.value}|${otherLot.value}|${location.value}|7`,
+    ]);
+    // Con almacen y ubicacion acotan los dos: acota lo que la ubicacion sola traeria de otro almacen.
+    deepEqual(describeArticleStocks(pair), describeArticleStocks(located));
+    deepEqual(describeArticleStocks(elsewhere), []);
+  });
+
+  test('stock reader reads several pairs in one call and answers nothing for an empty list', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, null, 5),
+      stock(article, second, lot, 7),
+      stock(otherArticle, first, lot, 11),
+    ]);
+
+    const found = await reader.findByPairs([
+      { articleId: article, warehouseId: first },
+      { articleId: article, warehouseId: second },
+    ]);
+    const empty = await reader.findByPairs([]);
+
+    // Los dos pares en una lectura, y el par de otro articulo afuera.
+    deepEqual(
+      found
+        .map((saved) => `${saved.articleId.value}|${saved.warehouseId.value}|${saved.quantity.value}`)
+        .sort(),
+      [`${article.value}|${first.value}|5`, `${article.value}|${second.value}|7`].sort(),
     );
     equal(empty.length, 0);
   });

@@ -314,9 +314,9 @@ historial que ya existe, así que tampoco la edita a mano.
 | Puerto | Contrato |
 | --- | --- |
 | `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
-| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. |
+| `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. **El adaptador tiene que persistir una secuencia de registro monótona** —una columna que solo crece al insertar— y ordenar por ella: sin ese dato el orden de registro no se puede reconstruir. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
-| `StockReader` | `findMany(keys)`, `findByArticle(articleId, filter?)` y `findByLocation(locationId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna, con `StockFilter = { warehouseId?, locationId? }`: cada filtro acota la respuesta y los dos juntos acotan más, sin ninguno es el artículo entero; `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna. |
+| `StockReader` | `findMany(keys)`, `findByPairs(pairs)`, `findByArticle(articleId, filter?)` y `findByLocation(locationId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByPairs` lee varias parejas `StockPair = articleId + warehouseId` en **una sola** llamada, de cualquier lote y ubicación, porque un movimiento toca varios pares y no paga un viaje por cada uno, y sin pares responde `[]`; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna, con `StockFilter = { warehouseId?, locationId? }`: cada filtro acota la respuesta y los dos juntos acotan más, sin ninguno es el artículo entero; `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna. |
 | `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
 | `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
 | `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
@@ -337,7 +337,7 @@ porque cada operación necesita una sola.
 | 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
 | 3 | `locations.existsIn`, también **fuera** de la transacción, **una vez por cada efecto que declara ubicación** y en el orden de `movement.effects`: una ubicación que no está en el almacén de su efecto falla con `MovementLocationNotInWarehouseError` sin abrir la unidad de trabajo. Un movimiento sin ubicaciones no le pregunta nada al directorio. |
 | 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de las identidades de `movement.effects` —almacén + lote + ubicación—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote y esa ubicación para la identidad que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
-| 5 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y suma por par lo guardado con `findByArticle(articleId, { warehouseId })` —los lotes que no cambiaron siguen contando—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
+| 5 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y lee **de una vez** las existencias de los pares que tienen mínimo (`stocks.findByPairs`) —los lotes que no cambiaron siguen contando, y un solo par también se lee por ahí—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
 
 Un traslado mueve del origen al destino la cantidad del lote y de la ubicación declarados en cada
 lado; una entrada crea la existencia de ese lote y esa ubicación si no existía —la existencia sin
@@ -369,7 +369,7 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`) y 1 (`minimums.findMany`), más una lectura por almacén (`findByArticle(articleId, { warehouseId })`) por cada mínimo que existe | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`), 1 (`minimums.findMany`) y 1 (`findByPairs`) cuando algún par tiene mínimo | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
 
@@ -486,6 +486,14 @@ orden es parte del contrato y tiene su caso en la suite del puerto. Ordenar por 
 dos hechos pueden compartir la fecha del negocio, y reproducir la salida antes que la entrada que la
 hizo posible declararía corrupto un inventario válido.
 
+**Ese orden lo guarda el adaptador, no la fecha.** El orden de registro solo existe si el adaptador lo
+persiste: la tabla del historial lleva una **secuencia de registro monótona** —una columna que solo
+crece en cada `insert`, como `serial`, `identity` o un contador propio del adaptador— y `list` ordena
+por ella, con el id del movimiento como desempate si hiciera falta. `occurredAt` no puede ocupar ese
+lugar: es dato del hecho —cuándo ocurrió— y dos hechos pueden compartirlo, así que ordenar por fecha no
+reproduce la historia. Un adaptador que no persiste esa secuencia no puede cumplir el contrato, y el
+caso del orden de la suite lo deja a la vista.
+
 **Un historial incoherente no se tapa.** Si un movimiento saca más de lo que el historial acumuló
 hasta ahí —datos corruptos, no un saldo negativo válido—, falla con `InconsistentStockHistoryError` y
 no escribe nada; el error lleva el `movementId` del movimiento que rompió la historia y conserva como
@@ -519,7 +527,12 @@ usa el mismo gancho —ahora con mínimos— o el
 `save` del adaptador cuando también escribe. La unidad de trabajo acepta además `requests`
 —**obligatorio**—, que devuelve las peticiones recibidas por `run`: con ese gancho la suite verifica
 que la petición de aislamiento del llamador llega hasta el motor, y un adaptador que la descarte
-falla el contrato.
+falla el contrato. El catálogo de artículos recibe el sembrado en la fábrica —`createCatalog(seed)`,
+con un artículo de cada política— porque el puerto solo pregunta y el catálogo es otro motor; el
+directorio de ubicaciones recibe `seedLocations` con el mismo sentido que el lector de ubicaciones —dos
+ubicaciones de un almacén y una de otro—, y el escritor de mínimos recibe un arnés `createHarness` que
+devuelve `{ writer, reader }` sobre el mismo guardado: `save` y `remove` se comprueban leyendo por el
+puerto de lectura.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';

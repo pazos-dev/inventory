@@ -7,6 +7,7 @@ export type {
   StockMinimumKey,
   StockMinimumReader,
   StockMinimumWriter,
+  StockPair,
   StockReader,
   StockRepository,
 } from './ports.js';

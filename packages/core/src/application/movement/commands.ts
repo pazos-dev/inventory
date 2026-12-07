@@ -5,7 +5,7 @@ import { Quantity } from '../../domain/shared/value-objects/quantity.js';
 import { Stock } from '../../domain/stock/index.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
-import type { StockKey, StockMinimumKey, StockReader } from '../stock/index.js';
+import type { StockKey, StockMinimumKey } from '../stock/index.js';
 import type { MovementDependencies } from './ports.js';
 
 /**
@@ -70,39 +70,53 @@ function affectedPairs(movement: Movement): readonly StockMinimumKey[] {
   return [...pairs.values()];
 }
 
-/** Total del par: los lotes que el movimiento no toco siguen contando para el minimo. */
-async function pairTotal(
-  reader: StockReader,
-  articleId: ArticleId,
-  warehouseId: WarehouseId,
-): Promise<Quantity> {
-  const stocks = await reader.findByArticle(articleId, { warehouseId });
+/** Totales por par: los lotes que el movimiento no toco siguen contando para el minimo. */
+function pairTotals(stocks: readonly Stock[]): ReadonlyMap<string, Quantity> {
+  const totals = new Map<string, Quantity>();
 
-  return stocks.reduce((total, stock) => total.add(stock.quantity), new Quantity(0));
+  for (const stock of stocks) {
+    const key = pairKey(stock.articleId, stock.warehouseId);
+    totals.set(key, (totals.get(key) ?? new Quantity(0)).add(stock.quantity));
+  }
+
+  return totals;
 }
 
 /**
- * Avisos de los minimos de los pares que el movimiento toco, en una sola lectura de minimos.
+ * Avisos de los minimos de los pares que el movimiento toco, en una sola lectura de minimos y otra
+ * de existencias.
  *
  * Se calcula despues de escribir porque dentro de la transaccion la lectura devuelve lo que el
- * movimiento dejo: asi el total del par sale del guardado y no hay que recomponerlo aca. Un par sin
- * minimo no avisa, y estar justo en el minimo tampoco.
+ * movimiento dejo: asi el total del par sale del guardado y no hay que recomponerlo aca. Los pares
+ * con minimo se leen de una vez con `findByPairs`: un viaje por par seria un viaje extra por cada
+ * par dentro de la transaccion. Un par sin minimo no avisa, y estar justo en el minimo tampoco.
  */
 async function minimumAlerts(
   deps: MovementDependencies,
   movement: Movement,
 ): Promise<readonly StockMinimumAlert[]> {
   const minimums = await deps.minimums.findMany(affectedPairs(movement));
+  const asking = minimums.filter((minimum) => minimum.minimum !== null);
+
+  if (asking.length === 0) {
+    return [];
+  }
+
+  const totals = pairTotals(
+    await deps.stocks.findByPairs(
+      asking.map(({ articleId, warehouseId }) => ({ articleId, warehouseId })),
+    ),
+  );
   const alerts: StockMinimumAlert[] = [];
 
-  for (const minimum of minimums) {
+  for (const minimum of asking) {
     const threshold = minimum.minimum;
 
     if (threshold === null) {
       continue;
     }
 
-    const available = await pairTotal(deps.stocks, movement.articleId, minimum.warehouseId);
+    const available = totals.get(pairKey(minimum.articleId, minimum.warehouseId)) ?? new Quantity(0);
 
     if (StockRules.isBelowMinimum(available, threshold)) {
       alerts.push({
