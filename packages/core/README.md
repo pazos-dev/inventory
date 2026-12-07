@@ -13,12 +13,39 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | Entidad | Estado | Reglas |
 | --- | --- | --- |
 | `Warehouse` | Implementada | Identidad y nombre obligatorios. El nombre se recorta y conserva su grafía; no se exige unicidad. Igualdad por identidad. |
+| `Location` | Implementada | Ubicación física dentro de un almacén. La identidad es la **forma exacta**: entre 1 y 4 segmentos recortados, no vacíos y sin el separador `-`. El `code` se deriva de los segmentos y no viaja en el DTO. Igualdad por identidad. |
 | `Movement` | Implementada | Identidad propia, artículo, **motivo**, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote de cada lado lo declara quien registra el hecho, y si el artículo se sigue por lote lo dice el catálogo. El **motivo** es obligatorio y acota las direcciones posibles; la **referencia** es opaca y opcional. |
 | `Stock` | Implementada | Identidad = artículo + almacén + lote; la cantidad no la define. El lote es opcional y `null` es la existencia **sin** lote, una existencia válida y distinta de las que sí tienen lote. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
 | `StockMinimum` | Implementada | Identidad = **artículo + almacén**, sin lote: el mínimo se mide contra el total del par. `minimum` es `Quantity | null`, `0` se normaliza a `null` y un mínimo negativo, fraccionario o `NaN` es `InvalidStockMinimumError`. Igualdad por identidad. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
-`Movement` = movimiento, `Stock` = existencia.
+`Movement` = movimiento, `Stock` = existencia, `Location` = ubicación.
+
+### Ubicaciones físicas
+
+`Location` es el lugar físico dentro de un almacén: un estante, un nivel, un hueco. Su **identidad
+es la forma exacta**, no un código libre: una lista ordenada de segmentos, `['E', 'A', '3']`, que se
+lee de lo general a lo particular.
+
+El **código es derivado**, no un dato de entrada: `code = segments.join('-')` → `E-A-3`. El DTO no
+acepta un código y la entidad lo calcula al construirse; un código que llegue por el llamador se
+ignora, porque tener dos fuentes de verdad sobre la misma ubicación es exactamente lo que hay
+que evitar con un código de entrada.
+
+Reglas de los segmentos:
+
+- Entre **1 y 4** segmentos: cuatro niveles ya son una ubicación; más es una ruta.
+- Cada segmento se recorta y no puede quedar vacío.
+- Un segmento **no puede contener el separador `-`**: `A-B` haría ambiguo el código, que no
+distinguiría un segmento con guion de dos segmentos. Se rechaza en vez de escaparse.
+
+La ubicación **pertenece a un almacén** (`warehouseId`) y su identidad es el id. Una lista vacía, un
+segmento vacío o con el separador, más de cuatro segmentos o un id inválido son errores de dominio
+(`LocationError`) al construir la entidad, antes de tocar cualquier puerto.
+
+**Todavía no participa de la identidad de la existencia.** La existencia se sigue contando por
+artículo + almacén + lote; enlazar la ubicación con el registro de movimientos es un paso posterior,
+y el core no lo da por hecho hasta que exista.
 
 ### Lotes
 
@@ -124,6 +151,8 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 ├── QuantityError              → InvalidQuantityError
 ├── ArticleIdError             → InvalidArticleIdError
 ├── WarehouseError             → InvalidWarehouseIdError, InvalidWarehouseNameError
+├── LocationError              → InvalidLocationIdError, EmptyLocationSegmentsError,
+│                                TooManyLocationSegmentsError, LocationSegmentSeparatorError
 ├── MovementError              → InvalidMovementIdError, InvalidMovementQuantityError,
 │                                InvalidMovementOccurredAtError, InvalidMovementWarehousesError,
 │                                InvalidMovementSelfTransferError, InvalidMovementReasonError,
@@ -219,11 +248,14 @@ Un caso de uso orquesta: valida construyendo la entidad, resuelve lo que el domi
 —preguntar al catálogo, abrir una transacción, pedir una página— y escribe por los puertos. Nunca
 repite una regla del agregado.
 
-Hoy hay cuatro conceptos con casos de uso, partidos por intención. `MovementCommands.register`
+Hoy hay cinco conceptos con casos de uso, partidos por intención. `MovementCommands.register`
 registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
 donde el hecho del historial y la existencia que lo refleja se escriben juntos, y por eso el único
 que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
 borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
+`LocationCommands` y `LocationQueries` son el alta, la edición, el borrado, la consulta y el listado
+**por almacén** de la ubicación física (§Ubicaciones físicas): el listado siempre pide el almacén,
+porque una ubicación solo existe dentro de uno.
 `StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
 un movimiento, nunca a mano. `StockMinimumCommands` y `StockMinimumQueries` son los comandos y las
 consultas del mínimo por artículo + almacén (§Stock mínimo por artículo y almacén): `set` es un
@@ -243,6 +275,8 @@ historial que ya existe, así que tampoco la edita a mano.
 | `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
+| `LocationReader` | `findById(id)` y `listByWarehouse(warehouseId, query)`. Lectura de ubicaciones **por almacén**, que es el único ámbito donde existen: devuelve hasta `limit` ubicaciones en un orden estable y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
+| `LocationWriter` | `insert(location)`, `update(location)` y `delete(id)`, con los mismos significados que el almacén: `insert` responde `inserted` o `idTaken` con la ubicación guardada, `update` si la ubicación **existe** —repetir los mismos datos sigue siendo una escritura— y `delete` si borró algo. |
 | `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
 
 El movimiento inyecta los cinco juntos —historial, existencias, catálogo, mínimos y unidad de
@@ -413,6 +447,9 @@ no escribe nada; el error lleva el `movementId` del movimiento que rompió la hi
 - **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
 - **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
   Repartir una cantidad entre lotes es otra operación y no se implementa acá.
+- **Ubicación en la identidad de la existencia**: `Location` ya existe con su alta, edición, borrado,
+  consulta y listado por almacén, pero la existencia se sigue contando por artículo + almacén + lote.
+  Sumar la ubicación al registro de movimientos es un paso posterior, todavía no decidido acá.
 
 ## Suites de contrato
 
