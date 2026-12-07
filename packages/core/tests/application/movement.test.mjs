@@ -8,6 +8,7 @@ import {
   MovementError,
   MovementQueries,
   Quantity,
+  Reservation,
   Stock,
   StockError,
   StockMinimum,
@@ -194,6 +195,42 @@ function createMinimums(initial = []) {
 }
 
 /**
+ * Doble del lector de reservas: solo las activas de esos pares. Cuenta las lecturas y guarda la
+ * ultima peticion, porque el aviso tiene que preguntar una sola vez por todos los pares que toca.
+ */
+function createReservations(initial = []) {
+  const reservations = [...initial];
+  const calls = { findById: 0, findActiveFor: 0, findByReference: 0 };
+  let asked = [];
+
+  return {
+    findById: async (id) => {
+      calls.findById += 1;
+      return reservations.find((reservation) => reservation.id.value === id.value) ?? null;
+    },
+    findActiveFor: async (pairs) => {
+      calls.findActiveFor += 1;
+      asked = pairs;
+      return reservations.filter(
+        (reservation) =>
+          reservation.status === 'active' &&
+          pairs.some(
+            (pair) =>
+              reservation.articleId.value === pair.articleId.value &&
+              reservation.warehouseId.value === pair.warehouseId.value,
+          ),
+      );
+    },
+    findByReference: async (reference) => {
+      calls.findByReference += 1;
+      return reservations.filter((reservation) => reservation.reference === reference);
+    },
+    calls: () => calls,
+    asked: () => asked,
+  };
+}
+
+/**
  * Doble del directorio de ubicaciones: guarda los pares almacen + ubicacion que conoce, asi una
  * ubicacion de otro almacen es una que no esta. Registra cada consulta para poder contar viajes.
  */
@@ -214,18 +251,39 @@ function minimum(articleId, warehouseId, value) {
   return new StockMinimum({ articleId, warehouseId, minimum: value });
 }
 
+/**
+ * Reserva del par, activa salvo que se pida otro estado: el aviso mira la cantidad comprometida del
+ * par, de cualquier referencia.
+ */
+function reservationOf(id, quantity, status = 'active', pair = {}) {
+  const reservation = new Reservation({
+    id,
+    articleId: pair.articleId ?? 'ART-1',
+    warehouseId: pair.warehouseId ?? 'WH-1',
+    lotId: null,
+    locationId: null,
+    quantity,
+    reference: `REF-${id}`,
+    expiresAt: null,
+  });
+
+  return status === 'active' ? reservation : reservation.withStatus(status);
+}
+
 function deps(
   initialStocks = [],
   knownArticles = ['ART-1'],
   lotPolicy = 'none',
   initialMinimums = [],
   knownLocations = undefined,
+  initialReservations = [],
 ) {
   const ledger = createLedger(initialStocks);
   return {
     ...ledger,
     articles: createCatalog(knownArticles, lotPolicy),
     minimums: createMinimums(initialMinimums),
+    reservations: createReservations(initialReservations),
     locations: createLocations(knownLocations),
   };
 }
@@ -237,6 +295,7 @@ function register(d, dto) {
       stocks: d.stocks,
       articles: d.articles,
       minimums: d.minimums,
+      reservations: d.reservations,
       locations: d.locations,
       unitOfWork: d.unitOfWork,
     },
@@ -807,6 +866,93 @@ test('a replay carries no alerts and does not ask the minimums again', async () 
   assert.equal(second.status, 'alreadyRecorded');
   assert.equal('alerts' in second, false);
   assert.equal(d.minimums.reads(), 1);
+});
+
+test('an alert fires when the physical total is above the minimum but the available is below it', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 10)],
+    undefined,
+    [reservationOf('RES-1', 9)],
+  );
+
+  const result = await register(d, { ...enteringDto, quantity: 2 });
+
+  assert.equal(result.status, 'recorded');
+  // La fisica queda en 12, por encima del minimo: el aviso sale de lo disponible, no del total.
+  assert.equal(result.stocks[0].quantity.value, 12);
+  assert.equal(result.alerts.length, 1);
+  assert.equal(result.alerts[0].available.value, 3);
+  assert.equal(result.alerts[0].minimum.value, 10);
+});
+
+test('no alert when the available is at or above the minimum', async () => {
+  for (const reserved of [2, 1]) {
+    const d = deps(
+      [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+      undefined,
+      'none',
+      [minimum('ART-1', 'WH-1', 10)],
+      undefined,
+      [reservationOf('RES-1', reserved)],
+    );
+
+    const result = await register(d, { ...enteringDto, quantity: 2 });
+
+    assert.equal(result.status, 'recorded');
+    // 12 fisicos menos lo reservado: justo en el minimo (10) y por encima (11) no avisan.
+    assert.equal(result.stocks[0].quantity.value, 12);
+    assert.deepEqual(result.alerts, []);
+  }
+});
+
+test('the reservations are asked once for the affected pairs', async () => {
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', quantity: 3 }),
+    ],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 8), minimum('ART-1', 'WH-2', 20)],
+    undefined,
+    [reservationOf('RES-1', 4, 'active', { warehouseId: 'WH-2' })],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: 'WH-2',
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 1, findByReference: 0 });
+  assert.deepEqual(
+    d.reservations
+      .asked()
+      .map((pair) => `${pair.articleId.value}|${pair.warehouseId.value}`)
+      .sort(),
+    ['ART-1|WH-1', 'ART-1|WH-2'],
+  );
+  // WH-1 queda en 6 fisicos y WH-2 en 7 con 4 reservados: 3 disponibles contra un minimo de 20.
+  assert.deepEqual(
+    result.alerts.map((alert) => `${alert.warehouseId.value}|${alert.available.value}`),
+    ['WH-1|6', 'WH-2|3'],
+  );
+});
+
+test('a movement whose pairs have no minimum reads neither the stocks nor the reservations', async () => {
+  const d = deps();
+
+  await register(d, enteringDto);
+
+  assert.equal(d.minimums.reads(), 1);
+  assert.equal(d.stocks.calls().findByPairs, 0);
+  assert.equal(d.reservations.calls().findActiveFor, 0);
 });
 
 test('the minimums are asked once per registration with every affected pair', async () => {

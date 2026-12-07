@@ -6,10 +6,11 @@ import { Stock } from '../../domain/stock/index.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
 import type { StockKey, StockMinimumKey } from '../stock/index.js';
+import { availableLevel } from '../stock/levels.js';
 import type { MovementDependencies } from './ports.js';
 
 /**
- * Aviso de minimo: el total del par articulo + almacen quedo por debajo del minimo.
+ * Aviso de minimo: la disponible del par articulo + almacen quedo por debajo del minimo.
  *
  * Viaja en el resultado del registro, no como efecto lateral: quien registra el hecho se entera en
  * la misma respuesta y el core no necesita notificar a nadie.
@@ -70,26 +71,37 @@ function affectedPairs(movement: Movement): readonly StockMinimumKey[] {
   return [...pairs.values()];
 }
 
-/** Totales por par: los lotes que el movimiento no toco siguen contando para el minimo. */
-function pairTotals(stocks: readonly Stock[]): ReadonlyMap<string, Quantity> {
+/**
+ * Totales por par de algo con cantidad —existencias o reservas—: el minimo no distingue ni lote ni
+ * referencia.
+ */
+function pairTotals(
+  entries: readonly {
+    readonly articleId: ArticleId;
+    readonly warehouseId: WarehouseId;
+    readonly quantity: Quantity;
+  }[],
+): ReadonlyMap<string, Quantity> {
   const totals = new Map<string, Quantity>();
 
-  for (const stock of stocks) {
-    const key = pairKey(stock.articleId, stock.warehouseId);
-    totals.set(key, (totals.get(key) ?? new Quantity(0)).add(stock.quantity));
+  for (const entry of entries) {
+    const key = pairKey(entry.articleId, entry.warehouseId);
+    totals.set(key, (totals.get(key) ?? new Quantity(0)).add(entry.quantity));
   }
 
   return totals;
 }
 
 /**
- * Avisos de los minimos de los pares que el movimiento toco, en una sola lectura de minimos y otra
- * de existencias.
+ * Avisos de los minimos de los pares que el movimiento toco, en una sola lectura de minimos, otra de
+ * existencias y otra de reservas.
  *
  * Se calcula despues de escribir porque dentro de la transaccion la lectura devuelve lo que el
  * movimiento dejo: asi el total del par sale del guardado y no hay que recomponerlo aca. Los pares
- * con minimo se leen de una vez con `findByPairs`: un viaje por par seria un viaje extra por cada
- * par dentro de la transaccion. Un par sin minimo no avisa, y estar justo en el minimo tampoco.
+ * con minimo se leen de una vez con `findByPairs` y sus reservas con `findActiveFor`: un viaje por par
+ * seria un viaje extra por cada par dentro de la transaccion. La comparacion es contra la disponible
+ * —fisico menos reservado—, asi un par lleno de existencia comprometida igual se repone. Un par sin
+ * minimo no avisa, y estar justo en el minimo tampoco.
  */
 async function minimumAlerts(
   deps: MovementDependencies,
@@ -102,11 +114,9 @@ async function minimumAlerts(
     return [];
   }
 
-  const totals = pairTotals(
-    await deps.stocks.findByPairs(
-      asking.map(({ articleId, warehouseId }) => ({ articleId, warehouseId })),
-    ),
-  );
+  const pairs = asking.map(({ articleId, warehouseId }) => ({ articleId, warehouseId }));
+  const physical = pairTotals(await deps.stocks.findByPairs(pairs));
+  const reserved = pairTotals(await deps.reservations.findActiveFor(pairs));
   const alerts: StockMinimumAlert[] = [];
 
   for (const minimum of asking) {
@@ -116,7 +126,11 @@ async function minimumAlerts(
       continue;
     }
 
-    const available = totals.get(pairKey(minimum.articleId, minimum.warehouseId)) ?? new Quantity(0);
+    const key = pairKey(minimum.articleId, minimum.warehouseId);
+    const available = availableLevel(
+      physical.get(key) ?? new Quantity(0),
+      reserved.get(key) ?? new Quantity(0),
+    );
 
     if (StockRules.isBelowMinimum(available, threshold)) {
       alerts.push({

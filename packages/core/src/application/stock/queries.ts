@@ -4,7 +4,9 @@ import { Quantity } from '../../domain/shared/value-objects/quantity.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { Stock } from '../../domain/stock/index.js';
 import { WarehouseId } from '../../domain/warehouse/index.js';
-import type { StockFilter, StockReader } from './ports.js';
+import type { ReservationReader } from '../reservation/index.js';
+import { availableLevel, type StockLevels } from './levels.js';
+import type { StockFilter, StockPair, StockReader } from './ports.js';
 
 /**
  * El articulo llega como texto y los filtros son opcionales.
@@ -16,6 +18,11 @@ export interface StockListInput {
   readonly articleId: string;
   readonly warehouseId?: string;
   readonly locationId?: string;
+}
+
+/** Suma de cantidades: el total del listado y los dos niveles de un par se cuentan igual. */
+function sumOf(entries: readonly { readonly quantity: Quantity }[]): Quantity {
+  return entries.reduce((total, entry) => total.add(entry.quantity), new Quantity(0));
 }
 
 /** Los ids se validan aca, antes del puerto; sin filtros no hay objeto que pasarle. */
@@ -86,6 +93,33 @@ export class StockQueries {
   static async total(reader: StockReader, input: StockListInput): Promise<Quantity> {
     const stocks = await StockQueries.list(reader, input);
 
-    return stocks.reduce((total, stock) => total.add(stock.quantity), new Quantity(0));
+    return sumOf(stocks);
+  }
+
+  /**
+   * Los tres niveles de un par articulo + almacen: lo fisico, lo reservado y lo disponible.
+   *
+   * Es una lectura, no una transaccion: una `findByPairs` y una `findActiveFor` para el mismo
+   * par. La fisica suma todas las existencias del par —todos los lotes y ubicaciones— y la reservada
+   * suma todas las reservas activas del par, aunque nombren un lote o una ubicacion: la reserva es
+   * del par, asi que una reserva con lote bloquea el par entero.
+   *
+   * La disponible se deriva de las dos —nunca se guarda— y se recorta en cero para mostrar. El par
+   * sin existencias responde cero en los tres niveles.
+   */
+  static async levels(
+    stocks: StockReader,
+    reservations: ReservationReader,
+    pair: { articleId: string; warehouseId: string },
+  ): Promise<StockLevels> {
+    const key: StockPair = {
+      articleId: new ArticleId(pair.articleId),
+      warehouseId: new WarehouseId(pair.warehouseId),
+    };
+
+    const physical = sumOf(await stocks.findByPairs([key]));
+    const reserved = sumOf(await reservations.findActiveFor([key]));
+
+    return { physical, reserved, available: availableLevel(physical, reserved) };
   }
 }

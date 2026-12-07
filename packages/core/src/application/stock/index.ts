@@ -1,6 +1,7 @@
 export { StockRebuildError } from './errors.js';
 export type { StockMinimumKeyInput } from './minimums.js';
 export { StockMinimumCommands, StockMinimumQueries } from './minimums.js';
+export type { StockLevels } from './levels.js';
 export type {
   StockFilter,
   StockKey,

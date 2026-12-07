@@ -121,7 +121,10 @@ dos lados: origen y destino, cada uno con su lote.
 
 El mínimo de existencia es **opcional** y se guarda por **artículo + almacén**, nunca por lote ni
 por ubicación: un artículo con tres lotes en un almacén tiene un solo mínimo, y la comparación usa la
-**suma** de los tres, estén ubicados o no. `StockMinimum` es la entidad —`articleId`, `warehouseId` y `minimum: Quantity | null`— y su
+**suma** de los tres, estén ubicados o no. Esa suma es la **existencia física** del par; lo que se
+compara con el mínimo es lo **disponible** —la física menos lo que las reservas activas
+comprometieron—, no el total físico: un almacén lleno de existencia comprometida igual se repone.
+`StockMinimum` es la entidad —`articleId`, `warehouseId` y `minimum: Quantity | null`— y su
 igualdad es la del par.
 
 `0` y `null` significan lo mismo —ese par no avisa— y el constructor normaliza `0` a `null`, así hay
@@ -130,8 +133,8 @@ falla con `InvalidStockMinimumError` al construir la entidad, en vez de quedar g
 aviso que nunca se cumple. El par que no tiene mínimo simplemente no existe para el inventario: no
 es un error ni un cero implícito.
 
-El aviso se dispara con la regla **estrictamente por debajo** (`total < mínimo`): estar justo en el
-mínimo alcanza y no avisa. La regla es del dominio (`StockRules.isBelowMinimum`) y la aplica el
+El aviso se dispara con la regla **estrictamente por debajo** (`disponible < mínimo`): estar justo
+en el mínimo alcanza y no avisa. La regla es del dominio (`StockRules.isBelowMinimum`) y la aplica el
 registro del movimiento, que devuelve los avisos en su propio resultado:
 
 ```ts
@@ -140,9 +143,10 @@ registro del movimiento, que devuelve los avisos en su propio resultado:
 ```
 
 **El aviso viaja en el resultado**, no por un canal lateral: quien registra el hecho se entera en la
-misma respuesta y el core no notifica a nadie. `available` es el total del par después del
-movimiento y `minimum` el mínimo con el que se comparó. Una repetición (`alreadyRecorded`) no cambió
-nada, así que **no lleva avisos** y ni siquiera pregunta por los mínimos.
+misma respuesta y el core no notifica a nadie. `available` es lo **disponible** del par después del
+movimiento —física menos reservado, sin bajar de cero— y `minimum` el mínimo con el que se comparó.
+Una repetición (`alreadyRecorded`) no cambió nada, así que **no lleva avisos** y ni siquiera pregunta
+por los mínimos.
 
 ### Motivo y referencia
 
@@ -205,7 +209,8 @@ números. La regla del dominio es solo `cantidad positiva`: reservar `0` o menos
 
 **Consumir una reserva dentro de un movimiento es la rebanada siguiente**: acá la reserva se crea, se
 libera y se consume como operación propia, pero `MovementCommands.register` todavía no la busca ni la
-consume, y las consultas de existencia todavía no descuentan lo reservado de lo disponible.
+consume. Lo reservado ya se descuenta de lo disponible en las consultas de existencia y en la
+comparación con el mínimo (§Consultas de existencia, §Stock mínimo por artículo y almacén).
 
 ### Dónde termina el inventario
 
@@ -426,9 +431,15 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`), 1 (`minimums.findMany`) y 1 (`findByPairs`) cuando algún par tiene mínimo | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`), 1 (`minimums.findMany`), 1 (`findByPairs`) y 1 (`findActiveFor`) cuando algún par tiene mínimo | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
+
+**El aviso se mide sobre lo disponible.** Cuando algún par del movimiento tiene mínimo, el registro
+lee las existencias de esos pares con una sola `findByPairs` y sus reservas activas con una sola
+`findActiveFor`, resta por par y compara contra el mínimo. Dos pares con mínimo cuestan dos viajes
+—uno por puerto— y no uno por par; un movimiento cuyos pares no tienen mínimo no lee existencias ni
+reservas, porque sin mínimo no hay nada que comparar.
 
 Queda además el contrato de los listados: `Page`, `PageQuery`, `PaginationError` y el techo de página
 (`PaginationRules.MAX_LIMIT = 100`). Sin ese techo, un listado puede pedir la tabla entera y el
@@ -479,12 +490,18 @@ no puede escribir ni por accidente.
 | `StockQueries.get` | `(reader, { articleId, warehouseId, lotId?, locationId? })` | 1 (`findMany`) | La existencia de ese lote y esa ubicación, o `null` si no existe. |
 | `StockQueries.list` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | Las existencias del artículo, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, con ubicación solo las de esa ubicación y con los dos solo las que cumplen las dos cosas; sin filtros, las de todos sus almacenes. |
 | `StockQueries.total` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio: `total` hace **su** lectura y suma esos mismos lotes. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
+| `StockQueries.levels` | `(stocks, reservations, { articleId, warehouseId })` | 1 (`findByPairs`) y 1 (`findActiveFor`) | Los tres niveles del par: `physical`, `reserved` y `available`. |
 
 ```ts
 const everyWarehouse = await StockQueries.list(reader, { articleId: 'ART-1' });
 const inWarehouse = await StockQueries.list(reader, { articleId: 'ART-1', warehouseId: 'WH-1' });
 const inLocation = await StockQueries.list(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
 const total = await StockQueries.total(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
+const { physical, reserved, available } = await StockQueries.levels(stocks, reservations, {
+  articleId: 'ART-1',
+  warehouseId: 'WH-1',
+});
+// 23 físicos, 10 reservados por dos referencias distintas → 13 disponibles
 ```
 
 **La ausencia es una respuesta.** Una existencia que todavía no se creó responde `null`, no es un
@@ -503,6 +520,26 @@ orden o una página, es otra operación con un puerto que lo declare.
 con una sola lectura del lector y sin camino de consulta propio: el total de un artículo, un almacén
 o una ubicación sin existencias es `0`, y no puede decir algo distinto que el listado porque son las
 mismas existencias.
+
+**Los tres niveles de un par.** `StockQueries.levels` responde un `StockLevels`
+—`{ physical, reserved, available }`, los tres `Quantity`— de un par artículo + almacén con **una
+lectura por puerto**: `findByPairs` para lo físico y `findActiveFor` para lo reservado, las dos con el
+mismo par. No abre transacción porque es una lectura. La física suma **todas** las existencias del
+par —todos los lotes y todas las ubicaciones— y la reservada suma **todas** las reservas activas del
+par, de cualquier referencia.
+
+**Lo reservado se suma por par, no por lote ni por ubicación.** Una reserva que nombra un lote o una
+ubicación guarda ese dato, pero cuenta contra el par entero: mientras esté activa bloquea la
+disponible de todo el almacén y no solo la de ese lote. Es la consecuencia de que la reserva sea del
+par —cuál se toma es decisión del consumo—, así que `available` no se puede repartir por lote a
+partir de este número: para eso hace falta una reserva que elija lote, y hoy no existe.
+
+**La disponible se deriva, nunca se guarda.** `available` es `physical − reserved` recortado en
+cero, porque una cantidad negativa no existe y un par sobre-reservado no ofrece nada: responde `0` y
+sigue mostrando lo reservado tal como está guardado. El recorte es solo de la vista —la comprobación
+de una reserva nueva usa la resta cruda, así que ese par rechaza cualquier alta hasta que se libere o
+se consuma algo (§Reservas)—. Un par sin existencias responde `0` en los tres niveles, y una reserva
+liberada, consumida o vencida no cuenta como reservada.
 
 ### Reconstruir la existencia desde el historial
 
@@ -653,8 +690,9 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 ## Pendiente
 
 - Consumir reservas al registrar un movimiento: `MovementCommands.register` todavía no busca ni
-  consume la reserva de la referencia, y las consultas de existencia todavía no descuentan lo
-  reservado de lo disponible. Son las dos rebanadas siguientes (§Reservas).
+  consume la reserva de la referencia. Es la rebanada siguiente (§Reservas): lo reservado ya se
+  descuenta de lo disponible en las consultas y en el mínimo, pero el movimiento que sale no libera
+  la reserva que lo cubría.
 - Listado paginado de existencias: la consulta por par devuelve lo que hay, sin paginar ni prometer
   orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice

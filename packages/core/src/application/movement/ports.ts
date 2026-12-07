@@ -1,6 +1,7 @@
 import type { LotPolicy, Movement, MovementId } from '../../domain/movement/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import type { LocationDirectory } from '../location/index.js';
+import type { ReservationReader } from '../reservation/index.js';
 import type { PageQuery } from '../shared/index.js';
 import type { StockMinimumReader, StockRepository } from '../stock/index.js';
 
@@ -65,6 +66,11 @@ export interface MovementDependencies {
   readonly stocks: StockRepository;
   readonly articles: ArticleCatalog;
   readonly minimums: StockMinimumReader;
+  /**
+   * Las reservas activas del par: el minimo se mide contra lo disponible —fisico menos reservado— y
+   * no contra el total fisico, porque un almacen lleno de existencia comprometida igual se repone.
+   */
+  readonly reservations: ReservationReader;
   /**
    * Si la ubicacion de un efecto pertenece a su almacen: el registro pregunta antes de la
    * transaccion, porque la tabla de ubicaciones es de otro modulo.
