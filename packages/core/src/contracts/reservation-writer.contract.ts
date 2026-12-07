@@ -71,6 +71,17 @@ export function reservationWriterContract({
     equal(found.status, 'consumed');
   });
 
+  test('reservation writer answers true when the status is already the asked one', async () => {
+    const { writer, reader } = await createHarness();
+    const stored = reservation('RSV-1', 'SALE-9');
+    await writer.insert(stored);
+    await writer.updateStatus(stored.id, 'consumed');
+
+    // Reintentar la misma operacion no es un error: el estado pedido ya es el estado guardado.
+    equal(await writer.updateStatus(stored.id, 'consumed'), true);
+    equal((await reader.findById(stored.id))?.status, 'consumed');
+  });
+
   test('reservation writer answers false when the id is unknown', async () => {
     const { writer } = await createHarness();
 

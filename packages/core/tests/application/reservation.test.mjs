@@ -154,8 +154,9 @@ test('reserving inserts the reservation and returns it', async () => {
   assert.equal(reserved.status, 'active');
   assert.equal(reserved.reference, 'SALE-9');
   assert.deepEqual(stocks.calls, { findByPairs: 1 });
+  // El alta consulta el id antes de medir la disponible: es lo que hace idempotente al reintento.
   assert.deepEqual(store.calls, {
-    findById: 0,
+    findById: 1,
     findActiveFor: 1,
     findByReference: 0,
     insert: 1,
@@ -290,14 +291,11 @@ test('consuming an active reservation moves it to consumed', async () => {
   assert.equal(found.status, 'consumed');
 });
 
-test('releasing or consuming a reservation that is not active fails without writing', async () => {
+test('moving a reservation away from a status it already left fails without writing', async () => {
   const store = createReservationStore([reservationOf('RSV-1', 'SALE-9', 3, 'released')]);
 
-  await assert.rejects(
-    () => ReservationCommands.release(store.reader, store.writer, 'RSV-1'),
-    (error) =>
-      error instanceof ReservationError && error.name === 'InvalidReservationTransitionError',
-  );
+  // Repetir el estado pedido es exito; consumir una liberada es una transicion invalida.
+  assert.equal(await ReservationCommands.release(store.reader, store.writer, 'RSV-1'), true);
   await assert.rejects(
     () => ReservationCommands.consume(store.reader, store.writer, 'RSV-1'),
     (error) =>
@@ -346,4 +344,45 @@ test('listing by a blank reference fails before the port is asked', async () => 
     (error) => error instanceof ReservationError && error.name === 'InvalidReservationReferenceError',
   );
   assert.equal(store.calls.findByReference, 0);
+});
+
+test('repeating a reservation answers the stored one even when the available no longer covers it', async () => {
+  const stocks = createStockReader([stockOf(null, 5)]);
+  const store = createReservationStore([]);
+  const dto = {
+    id: 'RSV-1',
+    articleId: 'ART-1',
+    warehouseId: 'WH-1',
+    quantity: 5,
+    reference: 'SALE-9',
+  };
+
+  const first = await ReservationCommands.reserve(stocks.reader, store.reader, store.writer, dto);
+  // El reintento llega cuando la primera reserva ya comprometio toda la existencia.
+  const second = await ReservationCommands.reserve(stocks.reader, store.reader, store.writer, dto);
+
+  assert.equal(second.id.value, first.id.value);
+  assert.equal(second.status, 'active');
+  assert.deepEqual(store.calls, {
+    findById: 2,
+    findActiveFor: 1,
+    findByReference: 0,
+    insert: 1,
+    updateStatus: 0,
+  });
+});
+
+test('consuming or releasing twice answers true both times', async () => {
+  const store = createReservationStore([reservationOf('RSV-1', 'SALE-9', 3)]);
+
+  assert.equal(await ReservationCommands.consume(store.reader, store.writer, 'RSV-1'), true);
+  assert.equal(await ReservationCommands.consume(store.reader, store.writer, 'RSV-1'), true);
+  await assert.rejects(
+    () => ReservationCommands.release(store.reader, store.writer, 'RSV-1'),
+    (error) =>
+      error instanceof ReservationError && error.name === 'InvalidReservationTransitionError',
+  );
+  assert.equal((await ReservationQueries.get(store.reader, 'RSV-1')).status, 'consumed');
+  // El segundo consume no vuelve a escribir: ya estaba en el estado pedido.
+  assert.equal(store.calls.updateStatus, 1);
 });

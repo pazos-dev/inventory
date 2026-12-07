@@ -255,6 +255,11 @@ function createReservationStore() {
         return false;
       }
 
+      // Reintentar el mismo estado no es una transicion: responde que si y no cambia nada.
+      if (stored.status === status) {
+        return true;
+      }
+
       reservations.set(id.value, stored.withStatus(status));
       return true;
     },

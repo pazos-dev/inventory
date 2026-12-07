@@ -43,6 +43,13 @@ export class ReservationCommands {
       warehouseId: reservation.warehouseId,
     };
 
+    // Reintento del mismo alta: la respuesta es la reserva que ya existe. Medir la disponible aca
+    // volveria a contar esta misma reserva y el reintento de una operacion exitosa fallaria.
+    const stored = await reservations.findById(reservation.id);
+    if (stored !== null) {
+      return stored;
+    }
+
     const physical = physicalOf(await stocks.findByPairs([pair]));
     const reserved = reservedOf(await reservations.findActiveFor([pair]));
     const available = physical - reserved;
@@ -91,6 +98,12 @@ export class ReservationCommands {
 
     if (reservation === null) {
       return false;
+    }
+
+    // Reintento de una operacion ya hecha: el estado pedido es la respuesta, no un error. La regla
+    // del agregado sigue decidiendo cuando el estado es otro.
+    if (reservation.status === status) {
+      return true;
     }
 
     const moved = reservation.withStatus(status);
