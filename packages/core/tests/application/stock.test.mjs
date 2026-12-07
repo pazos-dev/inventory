@@ -54,12 +54,13 @@ function createStore(initial = []) {
         return found === undefined ? [] : [found];
       });
     },
-    findByArticle: async (articleId, warehouseId) => {
+    findByArticle: async (articleId, filter) => {
       calls.findByArticle += 1;
       return [...stocks.values()].filter(
         (item) =>
           item.articleId.equals(articleId) &&
-          (warehouseId === undefined || item.warehouseId.equals(warehouseId)),
+          (filter?.warehouseId === undefined || item.warehouseId.equals(filter.warehouseId)) &&
+          (filter?.locationId === undefined || item.locationId?.equals(filter.locationId) === true),
       );
     },
   };
@@ -239,6 +240,75 @@ test('totalling an article that has nothing answers zero', async () => {
   assert.deepEqual(store.calls, { findMany: 0, findByArticle: 2, saveMany: 0 });
 });
 
+test('listing a location returns only the stocks placed there', async () => {
+  const store = createStore([
+    stock(article, first, null, 5),
+    stock(article, first, null, 7, 'LOC-1'),
+    stock(article, first, lot, 11, 'LOC-1'),
+    stock(article, first, null, 13, 'LOC-2'),
+    stock(otherArticle, first, null, 17, 'LOC-1'),
+  ]);
+
+  const listed = await StockQueries.list(store.reader, {
+    articleId: article,
+    locationId: ' LOC-1 ',
+  });
+
+  assert.equal(listed.length, 2);
+  assert.ok(
+    listed.every(
+      (item) => item.articleId.value === article && item.locationId.value === 'LOC-1',
+    ),
+  );
+  assert.deepEqual(store.calls, { findMany: 0, findByArticle: 1, saveMany: 0 });
+});
+
+test('listing with both filters narrows to that warehouse and that location', async () => {
+  const store = createStore([
+    stock(article, first, null, 5, 'LOC-1'),
+    stock(article, second, null, 7, 'LOC-1'),
+    stock(article, first, null, 11, 'LOC-2'),
+  ]);
+
+  const listed = await StockQueries.list(store.reader, {
+    articleId: article,
+    warehouseId: second,
+    locationId: 'LOC-1',
+  });
+
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].warehouseId.value, second);
+  assert.equal(listed[0].locationId.value, 'LOC-1');
+  assert.deepEqual(store.calls, { findMany: 0, findByArticle: 1, saveMany: 0 });
+});
+
+test('totalling a location sums only the stocks of that location', async () => {
+  const store = createStore([
+    stock(article, first, null, 5),
+    stock(article, first, null, 7, 'LOC-1'),
+    stock(article, first, lot, 11, 'LOC-1'),
+    stock(article, second, null, 13, 'LOC-2'),
+  ]);
+
+  const total = await StockQueries.total(store.reader, { articleId: article, locationId: 'LOC-1' });
+
+  // 7 + 11 del articulo en esa ubicacion, este donde este su almacen; la otra ubicacion y la que no
+  // esta ubicada quedan afuera.
+  assert.equal(total.value, 18);
+  assert.deepEqual(store.calls, { findMany: 0, findByArticle: 1, saveMany: 0 });
+});
+
+test('a location with nothing answers an empty list and zero', async () => {
+  const store = seededStore();
+
+  const listed = await StockQueries.list(store.reader, { articleId: article, locationId: 'LOC-9' });
+  const total = await StockQueries.total(store.reader, { articleId: article, locationId: 'LOC-9' });
+
+  assert.deepEqual(listed, []);
+  assert.equal(total.value, 0);
+  assert.deepEqual(store.calls, { findMany: 0, findByArticle: 2, saveMany: 0 });
+});
+
 test('totalling uses the same read as listing', async () => {
   const store = seededStore();
   const input = { articleId: article, warehouseId: first };
@@ -314,6 +384,23 @@ test('totalling with an invalid warehouse id fails before asking the reader', as
   await assert.rejects(
     () => StockQueries.total(createForbiddenReader(), { articleId: article, warehouseId: '  ' }),
     (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseIdError',
+  );
+});
+
+test('listing with an invalid location id fails before asking the reader', async () => {
+  await assert.rejects(
+    () => StockQueries.list(createForbiddenReader(), { articleId: article, locationId: '  ' }),
+    (error) =>
+      error instanceof LocationError &&
+      error.name === 'InvalidLocationIdError' &&
+      error.message === 'location id must be a non-empty string',
+  );
+});
+
+test('totalling with an invalid location id fails before asking the reader', async () => {
+  await assert.rejects(
+    () => StockQueries.total(createForbiddenReader(), { articleId: article, locationId: ' ' }),
+    (error) => error instanceof LocationError && error.name === 'InvalidLocationIdError',
   );
 });
 

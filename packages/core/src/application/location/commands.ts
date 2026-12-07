@@ -4,6 +4,8 @@ import {
   type CreateLocationDto,
   type UpdateLocationDto,
 } from '../../domain/location/index.js';
+import type { StockReader } from '../stock/index.js';
+import { LocationInUseError } from './errors.js';
 import type { LocationReader, LocationWriter } from './ports.js';
 
 /** Repetir el alta no es un hecho nuevo: `idTaken` devuelve la ubicacion que ya estaba. */
@@ -54,7 +56,25 @@ export class LocationCommands {
     return (await writer.update(location)) ? location : null;
   }
 
-  static async remove(writer: LocationWriter, id: string): Promise<boolean> {
-    return writer.delete(new LocationId(id));
+  /**
+   * Borra la ubicacion, salvo que todavia guarde existencias.
+   *
+   * Una ubicacion con stock no se borra: dejaria existencias y efectos de movimientos apuntando a
+   * una ubicacion que ya no esta. La identidad se valida antes de preguntar, y se pregunta antes de
+   * borrar porque el adaptador no puede ver las existencias desde su puerto.
+   */
+  static async remove(
+    stocks: StockReader,
+    writer: LocationWriter,
+    id: string,
+  ): Promise<boolean> {
+    const locationId = new LocationId(id);
+    const held = await stocks.findByLocation(locationId);
+
+    if (held.length > 0) {
+      throw LocationInUseError.holdsStock(locationId);
+    }
+
+    return writer.delete(locationId);
   }
 }

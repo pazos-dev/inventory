@@ -109,12 +109,12 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
         return found === undefined ? [] : [found];
       });
     },
-    findByArticle: async (articleId, warehouseId) => {
+    findByArticle: async (articleId, filter) => {
       calls.findByArticle += 1;
       return [...stored.values()].filter(
         (item) =>
           item.articleId.equals(articleId) &&
-          (warehouseId === undefined || item.warehouseId.equals(warehouseId)),
+          (filter?.warehouseId === undefined || item.warehouseId.equals(filter.warehouseId)),
       );
     },
     saveMany: async (batch) => {
@@ -560,11 +560,11 @@ function createLedger() {
         );
         return found === undefined ? [] : [found];
       }),
-    findByArticle: async (articleId, warehouseId) =>
+    findByArticle: async (articleId, filter) =>
       [...stocks.values()].filter(
         (item) =>
           item.articleId.equals(articleId) &&
-          (warehouseId === undefined || item.warehouseId.equals(warehouseId)),
+          (filter?.warehouseId === undefined || item.warehouseId.equals(filter.warehouseId)),
       ),
     saveMany: async (batch) => {
       for (const item of batch) {

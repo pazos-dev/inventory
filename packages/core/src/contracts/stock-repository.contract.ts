@@ -103,9 +103,9 @@ export function stockRepositoryContract({
       stock(otherArticle, second, null, 11),
     ]);
 
-    const pair = await repository.findByArticle(article, first);
+    const pair = await repository.findByArticle(article, { warehouseId: first });
     const everywhere = await repository.findByArticle(article);
-    const nothing = await repository.findByArticle(otherArticle, first);
+    const nothing = await repository.findByArticle(otherArticle, { warehouseId: first });
 
     equal(pair.length, 1);
     equal(pair[0]?.warehouseId.value, first.value);
@@ -189,7 +189,7 @@ export function stockRepositoryContract({
       stock(otherArticle, first, lot, 9, location),
     ]);
 
-    const pair = await repository.findByArticle(article, first);
+    const pair = await repository.findByArticle(article, { warehouseId: first });
     const everywhere = await repository.findByArticle(article);
 
     equal(pair.length, 1);

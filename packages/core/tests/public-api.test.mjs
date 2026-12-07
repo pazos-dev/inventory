@@ -13,6 +13,7 @@ test('the package exposes exactly the intended public surface', () => {
     'LocationCommands',
     'LocationError',
     'LocationId',
+    'LocationInUseError',
     'LocationQueries',
     'LotId',
     'LotIdError',

@@ -46,6 +46,13 @@ segmento vacío o con el separador, más de cuatro segmentos o un id inválido s
 La ubicación **participa de la identidad de la existencia** y del efecto del movimiento
 (§Ubicación en la identidad de la existencia), y solo puede usarse en efectos de **su** almacén.
 
+Una ubicación que guarda existencias **no se borra**: `LocationCommands.remove(stocks, writer, id)`
+lee las existencias de la ubicación con `stocks.findByLocation` y falla con `LocationInUseError`
+cuando hay alguna, sin llegar al puerto de escritura. Borrarla dejaría existencias y efectos de
+movimientos apuntando a una ubicación que ya no está. Una ubicación sin existencias se borra igual
+que siempre y la que no existe sigue respondiendo `false`, así que el orden de las preguntas es
+lectura primero y escritura después.
+
 ### Ubicación en la identidad de la existencia
 
 La ubicación es **parte de la identidad**: una existencia es
@@ -72,7 +79,9 @@ el puerto —responde una sola pregunta— y por eso las dos fallan con
 
 Las existencias se leen y se escriben por la identidad completa: `StockKey` lleva `locationId` en
 `findMany`, `saveMany` y `replaceAll`, y la reconstrucción agrupa por esa misma clave de cuatro
-valores (§Reconstruir la existencia desde el historial).
+valores (§Reconstruir la existencia desde el historial). La lectura inversa también existe:
+`StockReader.findByLocation` devuelve todo lo que una ubicación guarda, de cualquier artículo y
+lote, y es la pregunta que decide si la ubicación se puede borrar (§Ubicaciones físicas).
 
 ### Lotes
 
@@ -190,6 +199,7 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 ├── StockError                 → InsufficientStockError, InvalidStockMinimumError
 ├── LotIdError                 → InvalidLotIdError
 └── ApplicationError           casos de uso, también error de negocio
+    ├── LocationInUseError     → LocationInUseError
     ├── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
     └── StockRebuildError      → InconsistentStockHistoryError
 ```
@@ -291,7 +301,8 @@ que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el a
 borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
 `LocationCommands` y `LocationQueries` son el alta, la edición, el borrado, la consulta y el listado
 **por almacén** de la ubicación física (§Ubicaciones físicas): el listado siempre pide el almacén,
-porque una ubicación solo existe dentro de uno.
+porque una ubicación solo existe dentro de uno, y el borrado consulta las existencias de la ubicación
+antes de escribir, porque una ubicación en uso no se borra.
 `StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
 un movimiento, nunca a mano. `StockMinimumCommands` y `StockMinimumQueries` son los comandos y las
 consultas del mínimo por artículo + almacén (§Stock mínimo por artículo y almacén): `set` es un
@@ -305,7 +316,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
 | `MovementReader` | `findById(id)` y `list(query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
-| `StockReader` | `findMany(keys)` y `findByArticle(articleId, warehouseId?)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna: con `warehouseId` se limita a ese almacén y sin él cruza todos los almacenes del artículo. |
+| `StockReader` | `findMany(keys)`, `findByArticle(articleId, filter?)` y `findByLocation(locationId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna, con `StockFilter = { warehouseId?, locationId? }`: cada filtro acota la respuesta y los dos juntos acotan más, sin ninguno es el artículo entero; `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna. |
 | `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
 | `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
 | `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
@@ -326,7 +337,7 @@ porque cada operación necesita una sola.
 | 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
 | 3 | `locations.existsIn`, también **fuera** de la transacción, **una vez por cada efecto que declara ubicación** y en el orden de `movement.effects`: una ubicación que no está en el almacén de su efecto falla con `MovementLocationNotInWarehouseError` sin abrir la unidad de trabajo. Un movimiento sin ubicaciones no le pregunta nada al directorio. |
 | 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de las identidades de `movement.effects` —almacén + lote + ubicación—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote y esa ubicación para la identidad que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
-| 5 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y suma por par lo guardado con `findByArticle(articleId, warehouseId)` —los lotes que no cambiaron siguen contando—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
+| 5 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y suma por par lo guardado con `findByArticle(articleId, { warehouseId })` —los lotes que no cambiaron siguen contando—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
 
 Un traslado mueve del origen al destino la cantidad del lote y de la ubicación declarados en cada
 lado; una entrada crea la existencia de ese lote y esa ubicación si no existía —la existencia sin
@@ -358,7 +369,7 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`) y 1 (`minimums.findMany`), más una lectura por almacén (`findByArticle(articleId, warehouseId)`) por cada mínimo que existe | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`) y 1 (`minimums.findMany`), más una lectura por almacén (`findByArticle(articleId, { warehouseId })`) por cada mínimo que existe | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
 
@@ -409,13 +420,14 @@ no puede escribir ni por accidente.
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
 | `StockQueries.get` | `(reader, { articleId, warehouseId, lotId?, locationId? })` | 1 (`findMany`) | La existencia de ese lote y esa ubicación, o `null` si no existe. |
-| `StockQueries.list` | `(reader, { articleId, warehouseId? })` | 1 (`findByArticle`) | Las existencias del artículo, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, sin almacén las de todos sus almacenes. |
-| `StockQueries.total` | `(reader, { articleId, warehouseId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio: `total` hace **su** lectura y suma esos mismos lotes. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
+| `StockQueries.list` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | Las existencias del artículo, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, con ubicación solo las de esa ubicación y con los dos solo las que cumplen las dos cosas; sin filtros, las de todos sus almacenes. |
+| `StockQueries.total` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio: `total` hace **su** lectura y suma esos mismos lotes. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
 
 ```ts
 const everyWarehouse = await StockQueries.list(reader, { articleId: 'ART-1' });
 const inWarehouse = await StockQueries.list(reader, { articleId: 'ART-1', warehouseId: 'WH-1' });
-const total = await StockQueries.total(reader, { articleId: 'ART-1' });
+const inLocation = await StockQueries.list(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
+const total = await StockQueries.total(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
 ```
 
 **La ausencia es una respuesta.** Una existencia que todavía no se creó responde `null`, no es un
@@ -426,14 +438,14 @@ consulta distinta.
 
 **El listado no promete orden.** `list` devuelve todo lo que hay de ese artículo —las existencias de
 cada lote y cada ubicación, la que no tiene lote y la que no está ubicada incluidas— sin ordenar, sin
-paginar y sin garantizar ninguna secuencia; con `warehouseId` se limita a ese almacén y sin él
-recorre todos los del artículo. Si hace falta un orden
-o una página, es otra operación con un puerto que lo declare.
+paginar y sin garantizar ninguna secuencia; `warehouseId` y `locationId` acotan cada uno por su lado
+y los dos juntos acotan más, y sin ninguno recorre todos los almacenes del artículo. Si hace falta un
+orden o una página, es otra operación con un puerto que lo declare.
 
 **El total sale del listado.** `total` suma las cantidades de las existencias que `list` devuelve,
-con una sola lectura del lector y sin camino de consulta propio: el total de un artículo o un almacén
-sin existencias es `0`, y no puede decir algo distinto que el listado porque son las mismas
-existencias.
+con una sola lectura del lector y sin camino de consulta propio: el total de un artículo, un almacén
+o una ubicación sin existencias es `0`, y no puede decir algo distinto que el listado porque son las
+mismas existencias.
 
 ### Reconstruir la existencia desde el historial
 
@@ -488,9 +500,9 @@ no escribe nada; el error lleva el `movementId` del movimiento que rompió la hi
 - **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
 - **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
   Repartir una cantidad entre lotes es otra operación y no se implementa acá.
-- **Ubicaciones en la consulta por par**: `findByArticle` sigue devolviendo una existencia por lote
-  y ubicación del par, sin paginar ni prometer orden; filtrar por ubicación es otra operación con un
-  puerto que lo declare.
+- **Existencias por ubicación**: `findByLocation` devuelve todo lo que la ubicación guarda, sin
+  paginar ni prometer orden, porque solo lo usa el borrado de la ubicación para decidir si está en
+  uso. Filtrar las existencias de un artículo por ubicación ya lo hace `findByArticle` con su filtro.
 
 ## Suites de contrato
 
@@ -501,7 +513,9 @@ contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte 
 vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
 elementos —el del movimiento acepta otra lista, que es como el caso del orden siembra su propia
 historia—, el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas las
-existencias que los casos leen y el lector de mínimos usa el mismo gancho —ahora con mínimos— o el
+existencias que los casos leen, el lector de ubicaciones recibe `seedLocations` con el mismo sentido
+—su sembrado lo arma la suite, tres ubicaciones de un almacén y una de otro— y el lector de mínimos
+usa el mismo gancho —ahora con mínimos— o el
 `save` del adaptador cuando también escribe. La unidad de trabajo acepta además `requests`
 —**obligatorio**—, que devuelve las peticiones recibidas por `run`: con ese gancho la suite verifica
 que la petición de aislamiento del llamador llega hasta el motor, y un adaptador que la descarte

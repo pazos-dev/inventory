@@ -76,7 +76,7 @@ async function pairTotal(
   articleId: ArticleId,
   warehouseId: WarehouseId,
 ): Promise<Quantity> {
-  const stocks = await reader.findByArticle(articleId, warehouseId);
+  const stocks = await reader.findByArticle(articleId, { warehouseId });
 
   return stocks.reduce((total, stock) => total.add(stock.quantity), new Quantity(0));
 }

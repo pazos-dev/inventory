@@ -1,18 +1,37 @@
+import { LocationId } from '../../domain/location/index.js';
 import { ArticleId } from '../../domain/shared/index.js';
 import { Quantity } from '../../domain/shared/value-objects/quantity.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { Stock } from '../../domain/stock/index.js';
 import { WarehouseId } from '../../domain/warehouse/index.js';
-import type { StockReader } from './ports.js';
+import type { StockFilter, StockReader } from './ports.js';
 
-/** El articulo llega como texto y el almacen es opcional: sin el, la consulta cruza todos. */
+/**
+ * El articulo llega como texto y los filtros son opcionales.
+ *
+ * Con almacen la respuesta se limita a ese par, con ubicacion a lo que esa ubicacion guarda del
+ * articulo y con los dos a lo que cumple las dos cosas: sin ninguno, el articulo entero.
+ */
 export interface StockListInput {
   readonly articleId: string;
   readonly warehouseId?: string;
+  readonly locationId?: string;
 }
 
-function warehouseOf(input: StockListInput): WarehouseId | undefined {
-  return input.warehouseId === undefined ? undefined : new WarehouseId(input.warehouseId);
+/** Los ids se validan aca, antes del puerto; sin filtros no hay objeto que pasarle. */
+function filterOf(input: StockListInput): StockFilter | undefined {
+  const warehouseId =
+    input.warehouseId === undefined ? undefined : new WarehouseId(input.warehouseId);
+  const locationId = input.locationId === undefined ? undefined : new LocationId(input.locationId);
+
+  if (warehouseId === undefined && locationId === undefined) {
+    return undefined;
+  }
+
+  return {
+    ...(warehouseId === undefined ? {} : { warehouseId }),
+    ...(locationId === undefined ? {} : { locationId }),
+  };
 }
 
 export class StockQueries {
@@ -49,14 +68,15 @@ export class StockQueries {
    * Una existencia por lote y ubicacion, la que no tiene lote y la que no esta ubicada incluidas, y
    * sin orden garantizado.
    *
-   * Con almacen se limita a ese par; sin almacen devuelve todo lo que el articulo tiene en todos.
+   * Con almacen se limita a ese par, con ubicacion a lo que esa ubicacion guarda del articulo y con
+   * los dos a lo que cumple las dos cosas; sin ninguno devuelve el articulo entero.
    */
   static async list(reader: StockReader, input: StockListInput): Promise<readonly Stock[]> {
-    return reader.findByArticle(new ArticleId(input.articleId), warehouseOf(input));
+    return reader.findByArticle(new ArticleId(input.articleId), filterOf(input));
   }
 
   /**
-   * Total del articulo, o del par cuando se pide un almacen.
+   * Total del articulo, del par cuando se pide un almacen, o de la ubicacion que se filtra.
    *
    * Es una derivacion de `list`: suma las cantidades de las existencias que esa lectura devuelve,
    * asi que pide el lector una sola vez y no tiene un camino de consulta propio. Las dos respuestas

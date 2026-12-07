@@ -87,7 +87,7 @@ export function stockReaderContract({
       stock(article, first, otherLot, 11),
     ]);
 
-    const found = await reader.findByArticle(article, first);
+    const found = await reader.findByArticle(article, { warehouseId: first });
 
     equal(found.length, 3);
     equal(
@@ -105,7 +105,7 @@ export function stockReaderContract({
       stock(article, second, lot, 13),
     ]);
 
-    const found = await reader.findByArticle(article, first);
+    const found = await reader.findByArticle(article, { warehouseId: first });
 
     equal(found.length, 2);
     ok(
@@ -120,8 +120,8 @@ export function stockReaderContract({
     const reader = await createReader();
     await seed(reader, [stock(article, first, null, 5)]);
 
-    const nothing = await reader.findByArticle(article, unknown);
-    const emptyArticle = await reader.findByArticle(otherArticle, first);
+    const nothing = await reader.findByArticle(article, { warehouseId: unknown });
+    const emptyArticle = await reader.findByArticle(otherArticle, { warehouseId: first });
 
     equal(nothing.length, 0);
     equal(emptyArticle.length, 0);
@@ -178,7 +178,7 @@ export function stockReaderContract({
 
     // Ordenado a proposito: el puerto no promete orden, promete que la misma consulta devuelve lo mismo.
     const ordered = async () =>
-      (await reader.findByArticle(article, first)).map(label).sort().join('|');
+      (await reader.findByArticle(article, { warehouseId: first })).map(label).sort().join('|');
 
     equal(await ordered(), await ordered());
   });
@@ -191,7 +191,7 @@ export function stockReaderContract({
       stock(article, first, lot, 11),
     ]);
 
-    const found = await reader.findByArticle(article, first);
+    const found = await reader.findByArticle(article, { warehouseId: first });
     const located = await reader.findMany([
       key(article, first, lot, location),
       key(article, first, lot, otherLocation),
@@ -208,6 +208,36 @@ export function stockReaderContract({
     );
   });
 
+  test('stock reader answers every stock of a location, whatever the article and lot', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, null, 5, location),
+      stock(article, first, lot, 7, location),
+      stock(otherArticle, first, otherLot, 13, location),
+      stock(article, first, lot, 11, otherLocation),
+      stock(article, first, lot, 17),
+    ]);
+
+    const found = await reader.findByLocation(location);
+    const empty = await reader.findByLocation(new LocationId('LOC-3'));
+
+    // La ubicacion agrupa articulos y lotes distintos, y no trae otra ubicacion ni la existencia sin ubicar.
+    deepEqual(
+      found
+        .map(
+          (saved) =>
+            `${saved.articleId.value}|${saved.lotId?.value ?? 'none'}|${saved.quantity.value}`,
+        )
+        .sort(),
+      [
+        `${article.value}|none|5`,
+        `${article.value}|${lot.value}|7`,
+        `${otherArticle.value}|${otherLot.value}|13`,
+      ].sort(),
+    );
+    equal(empty.length, 0);
+  });
+
   test('stock reader returns only the stocks that exist', async () => {
     const reader = await createReader();
     await seed(reader, [stock(article, first, null, 5), stock(otherArticle, first, null, 7)]);
@@ -221,3 +251,4 @@ export function stockReaderContract({
     equal(missing.length, 0);
   });
 }
+

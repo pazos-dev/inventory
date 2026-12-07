@@ -19,24 +19,44 @@ export interface StockKey {
 }
 
 /**
+ * Filtros de la lectura por articulo.
+ *
+ * Los dos son opcionales y acotan: con almacen la respuesta se limita a ese par, con ubicacion a lo
+ * que esa ubicacion guarda del articulo, y con los dos a lo que cumple las dos cosas. Sin ninguno
+ * la respuesta es el articulo entero.
+ */
+export interface StockFilter {
+  readonly warehouseId?: WarehouseId;
+  readonly locationId?: LocationId;
+}
+
+/**
  * Lectura de existencias, sin ninguna forma de escribir.
  *
  * `findMany` pide la identidad completa porque el movimiento ya sabe que lote toca, lote incluido.
- * `findByArticle` es la lectura por articulo: sin almacen devuelve todo lo que el articulo tiene en
- * todos los almacenes, y con almacen se limita a ese par.
+ * `findByArticle` es la lectura por articulo, con filtros opcionales, y `findByLocation` la lectura
+ * por ubicacion, que es la que decide si una ubicacion todavia guarda existencias.
  */
 export interface StockReader {
   /** Solo las existencias que ya estan: la que falta no existe todavia, no es un error. */
   findMany(keys: readonly StockKey[]): Promise<readonly Stock[]>;
 
   /**
-   * Una existencia por lote y ubicacion, sin orden garantizado; el articulo o el par que no tiene
-   * existencias responde `[]`.
+   * Una existencia por lote y ubicacion, sin orden garantizado; el articulo o el filtro que no
+   * tiene existencias responde `[]`.
    *
-   * Sin `warehouseId` no hay par que fijar: la respuesta cruza todos los almacenes del articulo.
-   * No hay promesa de orden ni de pagina: el adaptador devuelve lo que tiene.
+   * Sin filtros no hay nada que acotar: la respuesta cruza todos los almacenes y ubicaciones del
+   * articulo. No hay promesa de orden ni de pagina: el adaptador devuelve lo que tiene.
    */
-  findByArticle(articleId: ArticleId, warehouseId?: WarehouseId): Promise<readonly Stock[]>;
+  findByArticle(articleId: ArticleId, filter?: StockFilter): Promise<readonly Stock[]>;
+
+  /**
+   * Todas las existencias de una ubicacion, de cualquier articulo y lote, sin orden garantizado.
+   *
+   * La ubicacion que no guarda nada responde `[]`. Se lee por ubicacion y no por articulo porque
+   * quien pregunta —el borrado de la ubicacion— no sabe que articulos la ocupan.
+   */
+  findByLocation(locationId: LocationId): Promise<readonly Stock[]>;
 }
 
 /**

@@ -1,3 +1,5 @@
+export * from './location-reader.contract.js';
+export * from './location-writer.contract.js';
 export * from './movement-reader.contract.js';
 export * from './movement-writer.contract.js';
 export * from './stock-minimum-reader.contract.js';

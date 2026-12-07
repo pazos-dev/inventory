@@ -70,11 +70,12 @@ function createLedger(initial = []) {
         return found === undefined ? [] : [found];
       });
     },
-    findByArticle: async (articleId, warehouseId) =>
+    findByArticle: async (articleId, filter) =>
       [...stocks.values()].filter(
         (stock) =>
           stock.articleId.value === articleId.value &&
-          (warehouseId === undefined || stock.warehouseId.value === warehouseId.value),
+          (filter?.warehouseId === undefined ||
+            stock.warehouseId.value === filter.warehouseId.value),
       ),
     saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');

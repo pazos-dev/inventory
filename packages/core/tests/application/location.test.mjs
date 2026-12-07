@@ -5,7 +5,9 @@ import {
   Location,
   LocationCommands,
   LocationError,
+  LocationInUseError,
   LocationQueries,
+  Stock,
   WarehouseError,
 } from '../../dist/index.js';
 
@@ -69,6 +71,32 @@ function createStore(initial = []) {
 
 function location(id, segments, warehouseId = 'WH-1') {
   return new Location({ id, warehouseId, segments });
+}
+
+/**
+ * Lector de existencias de la ubicacion: solo responde lo que el borrado necesita. `held` son las
+ * ubicaciones que tienen stock, y cada pedido queda contado para fijar que se pregunta una vez.
+ */
+function createStocks(held = []) {
+  const located = new Set(held);
+  const calls = { findByLocation: 0 };
+
+  return {
+    findByLocation: async (locationId) => {
+      calls.findByLocation += 1;
+      return located.has(locationId.value)
+        ? [
+            new Stock({
+              articleId: 'ART-1',
+              warehouseId: 'WH-1',
+              locationId: locationId.value,
+              quantity: 1,
+            }),
+          ]
+        : [];
+    },
+    calls,
+  };
 }
 
 test('creating a location writes it once and never reads', async () => {
@@ -167,21 +195,62 @@ test('updating a location changes its form and keeps the stored warehouse', asyn
   });
 });
 
-test('removing a location deletes it once and reports whether it existed', async () => {
+test('removing a location without stock deletes it once', async () => {
   const store = createStore([location('LOC-1', ['E', 'A', '3'])]);
+  const stocks = createStocks();
 
-  const removed = await LocationCommands.remove(store.writer, ' LOC-1 ');
-  const again = await LocationCommands.remove(store.writer, 'LOC-1');
+  const removed = await LocationCommands.remove(stocks, store.writer, ' LOC-1 ');
 
   assert.equal(removed, true);
-  assert.equal(again, false);
   assert.equal(store.size(), 0);
+  assert.equal(stocks.calls.findByLocation, 1);
   assert.deepEqual(store.calls, {
     findById: 0,
     listByWarehouse: 0,
     insert: 0,
     update: 0,
-    delete: 2,
+    delete: 1,
+  });
+});
+
+test('removing a location that still holds stock fails and never writes', async () => {
+  const store = createStore([location('LOC-1', ['E', 'A', '3'])]);
+  const stocks = createStocks(['LOC-1']);
+
+  await assert.rejects(
+    () => LocationCommands.remove(stocks, store.writer, 'LOC-1'),
+    (error) =>
+      error instanceof LocationInUseError &&
+      error.name === 'LocationInUseError' &&
+      error.message === 'the location LOC-1 still holds stock',
+  );
+
+  assert.ok(store.get('LOC-1') instanceof Location);
+  assert.equal(store.size(), 1);
+  assert.equal(stocks.calls.findByLocation, 1);
+  assert.deepEqual(store.calls, {
+    findById: 0,
+    listByWarehouse: 0,
+    insert: 0,
+    update: 0,
+    delete: 0,
+  });
+});
+
+test('removing an unknown location still answers false', async () => {
+  const store = createStore();
+  const stocks = createStocks();
+
+  const removed = await LocationCommands.remove(stocks, store.writer, 'LOC-9');
+
+  assert.equal(removed, false);
+  assert.equal(stocks.calls.findByLocation, 1);
+  assert.deepEqual(store.calls, {
+    findById: 0,
+    listByWarehouse: 0,
+    insert: 0,
+    update: 0,
+    delete: 1,
   });
 });
 

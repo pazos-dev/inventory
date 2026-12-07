@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  locationReaderContract,
+  locationWriterContract,
   movementReaderContract,
   movementWriterContract,
   stockMinimumReaderContract,
@@ -95,12 +97,17 @@ function createStockRepository(initial = []) {
         );
         return found === undefined ? [] : [found];
       }),
-    findByArticle: async (articleId, warehouseId) =>
+    findByArticle: async (articleId, filter) =>
       [...stocks.values()].filter(
         (stock) =>
           stock.articleId.value === articleId.value &&
-          (warehouseId === undefined || stock.warehouseId.value === warehouseId.value),
+          (filter?.warehouseId === undefined ||
+            stock.warehouseId.value === filter.warehouseId.value) &&
+          (filter?.locationId === undefined ||
+            stock.locationId?.value === filter.locationId.value),
       ),
+    findByLocation: async (locationId) =>
+      [...stocks.values()].filter((stock) => stock.locationId?.value === locationId.value),
     saveMany: write,
     replaceAll: async (batch) => {
       stocks.clear();
@@ -170,6 +177,40 @@ function createWarehouseReader(seed) {
   };
 }
 
+/** Lector y escritor de ubicaciones sobre el mismo mapa: el sembrado se lee por el puerto de lectura. */
+function createLocationStore() {
+  const locations = new Map();
+
+  return {
+    findById: async (id) => locations.get(id.value) ?? null,
+    listByWarehouse: async (warehouseId, query) =>
+      [...locations.values()]
+        .filter((location) => location.warehouseId.value === warehouseId.value)
+        .slice(query.offset, query.offset + query.limit),
+    insert: async (location) => {
+      const stored = locations.get(location.id.value);
+      if (stored !== undefined) {
+        return { status: 'idTaken', location: stored };
+      }
+
+      locations.set(location.id.value, location);
+      return { status: 'inserted' };
+    },
+    update: async (location) => {
+      if (!locations.has(location.id.value)) return false;
+
+      locations.set(location.id.value, location);
+      return true;
+    },
+    delete: async (id) => locations.delete(id.value),
+    seedLocations: async (batch) => {
+      for (const location of batch) {
+        locations.set(location.id.value, location);
+      }
+    },
+  };
+}
+
 const unitOfWorkRequests = [];
 
 function createUnitOfWork() {
@@ -220,12 +261,23 @@ warehouseReaderContract({
   seed: warehouseSeed,
 });
 
+locationWriterContract({ createWriter: () => createLocationStore() });
+
+locationReaderContract({
+  createReader: () => createLocationStore(),
+  seedLocations: async (reader, locations) => {
+    await reader.seedLocations(locations);
+  },
+});
+
 unitOfWorkContract({ createUnitOfWork, requests: () => unitOfWorkRequests });
 
-test('the contracts subpath exposes exactly the eight suites', async () => {
+test('the contracts subpath exposes exactly the ten suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');
 
   assert.deepEqual(Object.keys(contracts).sort(), [
+    'locationReaderContract',
+    'locationWriterContract',
     'movementReaderContract',
     'movementWriterContract',
     'stockMinimumReaderContract',
