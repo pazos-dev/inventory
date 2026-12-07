@@ -1,10 +1,10 @@
 /**
  * Datos crudos con los que se crea una existencia: articulo, almacen, lote y ubicacion.
  *
- * Primitivos porque es el borde: los arma el adaptador. La cantidad es estado y la fecha la pone
- * la entidad, asi que no viajan en el DTO. El lote y la ubicacion son opcionales: `null` o ausente
- * es la existencia sin lote y sin ubicar, que es una existencia valida y distinta de las que si la
- * tienen.
+ * Primitivos porque es el borde: los arma el adaptador. La cantidad es estado y la fecha de
+ * actualizacion la escribe la persistencia, asi que no viajan en el DTO. El lote y la ubicacion son
+ * opcionales: `null` o ausente es la existencia sin lote y sin ubicar, que es una existencia valida
+ * y distinta de las que si la tienen.
  */
 export interface CreateStockDto {
   readonly articleId: string;

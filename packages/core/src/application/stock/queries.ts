@@ -1,10 +1,11 @@
 import { LocationId } from '../../domain/location/index.js';
 import { ArticleId } from '../../domain/shared/index.js';
-import { Quantity } from '../../domain/shared/value-objects/quantity.js';
+import type { Quantity } from '../../domain/shared/value-objects/quantity.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { Stock } from '../../domain/stock/index.js';
 import { WarehouseId } from '../../domain/warehouse/index.js';
 import type { ReservationReader } from '../reservation/index.js';
+import { totalQuantity } from '../shared/quantity-total.js';
 import { availableLevel, type StockLevels } from './levels.js';
 import type { StockFilter, StockPair, StockReader } from './ports.js';
 
@@ -18,11 +19,6 @@ export interface StockListInput {
   readonly articleId: string;
   readonly warehouseId?: string;
   readonly locationId?: string;
-}
-
-/** Suma de cantidades: el total del listado y los dos niveles de un par se cuentan igual. */
-function sumOf(entries: readonly { readonly quantity: Quantity }[]): Quantity {
-  return entries.reduce((total, entry) => total.add(entry.quantity), new Quantity(0));
 }
 
 /** Los ids se validan aca, antes del puerto; sin filtros no hay objeto que pasarle. */
@@ -93,7 +89,7 @@ export class StockQueries {
   static async total(reader: StockReader, input: StockListInput): Promise<Quantity> {
     const stocks = await StockQueries.list(reader, input);
 
-    return sumOf(stocks);
+    return totalQuantity(stocks);
   }
 
   /**
@@ -117,8 +113,8 @@ export class StockQueries {
       warehouseId: new WarehouseId(pair.warehouseId),
     };
 
-    const physical = sumOf(await stocks.findByPairs([key]));
-    const reserved = sumOf(await reservations.findActiveFor([key]));
+    const physical = totalQuantity(await stocks.findByPairs([key]));
+    const reserved = totalQuantity(await reservations.findActiveFor([key]));
 
     return { physical, reserved, available: availableLevel(physical, reserved) };
   }

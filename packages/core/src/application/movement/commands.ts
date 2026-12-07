@@ -1,5 +1,5 @@
 import { Movement, MovementError, type CreateMovementDto } from '../../domain/movement/index.js';
-import { MovementRules, type StockEffect } from '../../domain/movement/rules.js';
+import { MovementRules } from '../../domain/movement/rules.js';
 import type { Reservation } from '../../domain/reservation/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import { Quantity } from '../../domain/shared/value-objects/quantity.js';
@@ -7,7 +7,9 @@ import { Stock } from '../../domain/stock/index.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
 import { InsufficientAvailableStockError } from '../reservation/index.js';
-import type { StockKey, StockMinimumKey, StockPair } from '../stock/index.js';
+import { totalQuantity } from '../shared/quantity-total.js';
+import type { StockMinimumKey, StockPair } from '../stock/index.js';
+import { stockIdentity } from '../stock/identity.js';
 import { availableLevel } from '../stock/levels.js';
 import type { MovementDependencies } from './ports.js';
 
@@ -33,26 +35,6 @@ export type MovementRegistration =
       readonly alerts: readonly StockMinimumAlert[];
     }
   | { readonly status: 'alreadyRecorded'; readonly movement: Movement };
-
-/** Clave de lectura de un efecto: la identidad completa de la existencia que va a tocar. */
-function stockKey(articleId: ArticleId, effect: StockEffect): StockKey {
-  return {
-    articleId,
-    warehouseId: effect.warehouseId,
-    lotId: effect.lotId,
-    locationId: effect.locationId,
-  };
-}
-
-/** Clave en memoria para correlacionar lo leido con cada efecto sin depender del orden. */
-function identity(entry: StockKey): string {
-  return JSON.stringify([
-    entry.articleId.value,
-    entry.warehouseId.value,
-    entry.lotId?.value ?? null,
-    entry.locationId?.value ?? null,
-  ]);
-}
 
 /** Clave en memoria del par articulo + almacen: el minimo no distingue lotes. */
 function pairKey(articleId: ArticleId, warehouseId: WarehouseId): string {
@@ -88,7 +70,7 @@ function pairTotals(
 
   for (const entry of entries) {
     const key = pairKey(entry.articleId, entry.warehouseId);
-    totals.set(key, (totals.get(key) ?? new Quantity(0)).add(entry.quantity));
+    totals.set(key, totalQuantity([entry], totals.get(key)));
   }
 
   return totals;
@@ -270,7 +252,9 @@ export class MovementCommands {
       // las demas son lo que la salida no puede tocar. Una entrada no consulta nada: no compite con
       // ninguna reserva, asi que pedirlas seria un viaje que no cambia una decision.
       const active = outbound === null ? [] : await deps.reservations.findActiveFor(pairs);
-      const current = new Map(pairStocks.map((stock) => [identity(stock), stock] as const));
+      const current = new Map(
+        pairStocks.map((stock) => [stockIdentity(stock.articleId, stock), stock] as const),
+      );
       const consumed = reservationToConsume(movement, outbound, active);
 
       // Todo lo que puede rechazar el hecho se decide antes de escribir: ni la existencia ni el
@@ -305,7 +289,7 @@ export class MovementCommands {
       const stocks = movement.effects.map((effect) =>
         MovementRules.applyTo(
           effect,
-          current.get(identity(stockKey(movement.articleId, effect))) ??
+          current.get(stockIdentity(movement.articleId, effect)) ??
             Stock.zero(movement.articleId, effect.warehouseId, effect.lotId, effect.locationId),
           movement.quantity,
         ),

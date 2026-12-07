@@ -63,8 +63,8 @@ function createMovementWriter() {
 }
 
 function createMovementReader(seed) {
-  // El doble cumple el orden documentado: `occurredAt` ascendente y el id como desempate.
-  // Se conserva el orden en que se sembraron: el puerto promete orden de registro.
+  // El doble conserva el orden en que se sembraron: el puerto promete orden de registro, no orden
+  // por `occurredAt` ni por id.
   const ordered = [...seed];
   const movements = new Map(ordered.map((movement) => [movement.id.value, movement]));
 

@@ -1,9 +1,9 @@
-import { MovementRules, type StockEffect } from '../../domain/movement/rules.js';
-import type { ArticleId } from '../../domain/shared/index.js';
+import { MovementRules } from '../../domain/movement/rules.js';
 import { Stock, StockError } from '../../domain/stock/index.js';
 import type { MovementReader, UnitOfWork } from '../movement/index.js';
 import { PaginationRules } from '../shared/pagination/rules.js';
 import { StockRebuildError } from './errors.js';
+import { stockIdentity } from './identity.js';
 import type { StockRepository } from './ports.js';
 
 /** Lo que la reconstruccion necesita: el historial, las existencias y la transaccion que las escribe. */
@@ -17,21 +17,6 @@ export interface StockRebuildDependencies {
 export interface StockRebuildResult {
   readonly movements: number;
   readonly stocks: readonly Stock[];
-}
-
-/**
- * Clave en memoria de una existencia: un JSON de los cuatro valores, no una concatenacion, asi
- * ningun lote ni ninguna ubicacion puede fabricar la clave de otro partiendo el separador. El
- * articulo lo aporta el movimiento y el almacen, el lote y la ubicacion el efecto, que es la
- * identidad que la existencia va a tocar.
- */
-function identity(articleId: ArticleId, effect: StockEffect): string {
-  return JSON.stringify([
-    articleId.value,
-    effect.warehouseId.value,
-    effect.lotId?.value ?? null,
-    effect.locationId?.value ?? null,
-  ]);
 }
 
 export class StockRebuild {
@@ -74,7 +59,7 @@ export class StockRebuild {
           movements += 1;
 
           for (const effect of movement.effects) {
-            const key = identity(movement.articleId, effect);
+            const key = stockIdentity(movement.articleId, effect);
             const current =
               rebuilt.get(key) ??
               Stock.zero(movement.articleId, effect.warehouseId, effect.lotId, effect.locationId);

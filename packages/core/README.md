@@ -481,7 +481,7 @@ recibe únicamente la estrategia que necesita.
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
 | `WarehouseCommands.create` | `(writer, dto)` | 1 (`insert`) | `{ status: 'created', warehouse }` o `{ status: 'idTaken', warehouse }` con el que ya estaba guardado. No pisa nada: la identidad la elige quien llama, así que repetir el alta no es un hecho nuevo. |
-| `WarehouseCommands.update` | `(writer, dto)` | 1 (`update`) | El almacén actualizado o `null` si no existe. La identidad no cambia: se reconstruye la entidad con el nombre nuevo. |
+| `WarehouseCommands.update` | `(writer, dto)` | 1 (`update`) | El almacén actualizado o `null` si no existe. La identidad no cambia: se reconstruye la entidad con el nombre nuevo, y el `UpdateWarehouseDto` solo lleva el nombre como dato editable. |
 | `WarehouseCommands.remove` | `(stocks, locations, writer, id)` | 1 (`existsInWarehouse`) en cada lector y, solo si el almacén está vacío, 1 (`delete`) | `true` si existía. Un almacén con existencias, ubicaciones o las dos cosas falla con `WarehouseInUseError` —lleva el id y qué lo impide: `stock`, `locations` o `both`— sin llegar al puerto de escritura. |
 | `WarehouseQueries.get` | `(reader, id)` | 1 (`findById`) | El almacén o `null`. La ausencia es una respuesta; una identidad inválida falla como error de dominio. |
 | `WarehouseQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Warehouse>`: normaliza `limit`/`offset` con `PaginationRules`, pide `limit + 1` y recorta. |

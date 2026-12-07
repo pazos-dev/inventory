@@ -1,4 +1,9 @@
-import { Warehouse, WarehouseId, type CreateWarehouseDto } from '../../domain/warehouse/index.js';
+import {
+  Warehouse,
+  WarehouseId,
+  type CreateWarehouseDto,
+  type UpdateWarehouseDto,
+} from '../../domain/warehouse/index.js';
 import type { LocationReader } from '../location/index.js';
 import type { StockReader } from '../stock/index.js';
 import { WarehouseInUseError } from './errors.js';
@@ -26,10 +31,13 @@ export class WarehouseCommands {
     return { status: 'created', warehouse };
   }
 
-  /** La identidad no se cambia: el DTO de alta describe al almacen completo. */
+  /**
+   * La identidad no se cambia: el DTO de cambio lleva el id para encontrar el almacen y solo el
+   * nombre como dato nuevo.
+   */
   static async update(
     writer: WarehouseWriter,
-    dto: CreateWarehouseDto,
+    dto: UpdateWarehouseDto,
   ): Promise<Warehouse | null> {
     const warehouse = new Warehouse(dto);
 

@@ -4,20 +4,10 @@ import {
   type CreateReservationDto,
   type ReservationStatus,
 } from '../../domain/reservation/index.js';
-import type { Stock } from '../../domain/stock/index.js';
+import { totalQuantity } from '../shared/quantity-total.js';
 import type { StockPair, StockReader } from '../stock/index.js';
 import { InsufficientAvailableStockError } from './errors.js';
 import type { ReservationReader, ReservationWriter } from './ports.js';
-
-/** Existencia fisica del par: la reserva no distingue lote ni ubicacion, asi que suma todas. */
-function physicalOf(stocks: readonly Stock[]): number {
-  return stocks.reduce((total, stock) => total + stock.quantity.value, 0);
-}
-
-/** Lo ya comprometido por las reservas activas del par, de cualquier referencia. */
-function reservedOf(reservations: readonly Reservation[]): number {
-  return reservations.reduce((total, reservation) => total + reservation.quantity.value, 0);
-}
 
 export class ReservationCommands {
   private constructor() {}
@@ -50,8 +40,8 @@ export class ReservationCommands {
       return stored;
     }
 
-    const physical = physicalOf(await stocks.findByPairs([pair]));
-    const reserved = reservedOf(await reservations.findActiveFor([pair]));
+    const physical = totalQuantity(await stocks.findByPairs([pair])).value;
+    const reserved = totalQuantity(await reservations.findActiveFor([pair])).value;
     const available = physical - reserved;
 
     if (reservation.quantity.value > available) {
