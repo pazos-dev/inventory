@@ -13,6 +13,18 @@ export interface LocationReader {
   listByWarehouse(warehouseId: WarehouseId, query: PageQuery): Promise<readonly Location[]>;
 }
 
+/**
+ * Consulta del directorio de ubicaciones: el registro del movimiento necesita saber si la ubicacion
+ * que declara un efecto pertenece al almacen de ese efecto.
+ *
+ * Responde una sola pregunta por par almacen + ubicacion; una ubicacion de otro almacen es una que
+ * no esta. Quien registra el hecho lo pregunta **afuera** de su transaccion, porque la tabla de
+ * ubicaciones es de otro modulo.
+ */
+export interface LocationDirectory {
+  existsIn(warehouseId: WarehouseId, locationId: LocationId): Promise<boolean>;
+}
+
 /** `idTaken` trae la guardada: el conflicto de identidad no es un error. */
 export type LocationInsertion =
   | { readonly status: 'inserted' }

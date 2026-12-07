@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   ArticleId,
   ArticleIdError,
+  LocationError,
+  LocationId,
   LotId,
   LotIdError,
   Quantity,
@@ -125,8 +127,13 @@ test('a stock rejects an invalid lot identity', () => {
 });
 
 test('a zero stock is born at zero with the identity of its arguments', () => {
-  const stock = Stock.zero(new ArticleId(' ART-1 '), new WarehouseId(' WH-2 '), null);
-  const withLot = Stock.zero(new ArticleId('ART-1'), new WarehouseId('WH-2'), new LotId('LOT-1'));
+  const stock = Stock.zero(new ArticleId(' ART-1 '), new WarehouseId(' WH-2 '), null, null);
+  const withLot = Stock.zero(
+    new ArticleId('ART-1'),
+    new WarehouseId('WH-2'),
+    new LotId('LOT-1'),
+    null,
+  );
 
   assert.ok(stock instanceof Stock);
   assert.equal(stock.articleId.value, 'ART-1');
@@ -141,7 +148,7 @@ test('a zero stock is born at zero with the identity of its arguments', () => {
 });
 
 test('a zero stock grows and shrinks like any other stock', () => {
-  const stock = Stock.zero(new ArticleId('ART-1'), new WarehouseId('WH-2'), null);
+  const stock = Stock.zero(new ArticleId('ART-1'), new WarehouseId('WH-2'), null, null);
 
   assert.equal(stock.increase(new Quantity(7)).quantity.value, 7);
   assert.equal(stock.decrease(new Quantity(0)).isEmpty, true);
@@ -159,5 +166,74 @@ test('a stock rejects an invalid warehouse identity', () => {
   assert.throws(
     () => new Stock({ ...dto, warehouseId: '' }),
     (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseIdError',
+  );
+});
+
+test('a stock carries its location', () => {
+  const stock = new Stock({ ...dto, locationId: ' LOC-1 ' });
+
+  assert.ok(stock.locationId instanceof LocationId);
+  assert.equal(stock.locationId.value, 'LOC-1');
+  assert.ok(Object.isFrozen(stock));
+});
+
+test('a stock without a location is a stock with no location, not an error', () => {
+  assert.equal(new Stock(dto).locationId, null);
+  assert.equal(new Stock({ ...dto, locationId: null }).locationId, null);
+  assert.equal(new Stock({ ...dto, locationId: undefined }).locationId, null);
+});
+
+test('two stocks of the same article, warehouse and lot with different locations are different stocks', () => {
+  const first = new Stock({ ...dto, lotId: 'LOT-1', locationId: 'LOC-1' });
+  const second = new Stock({ ...dto, lotId: 'LOT-1', locationId: 'LOC-2' });
+  const again = new Stock({ ...dto, lotId: 'LOT-1', locationId: ' LOC-1 ', quantity: 2 });
+
+  assert.equal(first.equals(second), false);
+  assert.equal(second.equals(first), false);
+  assert.equal(first.equals(again), true);
+});
+
+test('a stock with no location and a stock with a location are different stocks', () => {
+  const withoutLocation = new Stock(dto);
+  const located = new Stock({ ...dto, locationId: 'LOC-1' });
+
+  assert.equal(withoutLocation.equals(located), false);
+  assert.equal(located.equals(withoutLocation), false);
+  assert.equal(withoutLocation.equals(new Stock({ ...dto, quantity: 3 })), true);
+});
+
+test('growing and shrinking a stock keeps its location', () => {
+  const stock = new Stock({ ...dto, locationId: 'LOC-1' });
+
+  assert.equal(stock.increase(new Quantity(5)).locationId.value, 'LOC-1');
+  assert.equal(stock.decrease(new Quantity(4)).locationId.value, 'LOC-1');
+  assert.equal(stock.increase(new Quantity(5)).equals(stock), true);
+});
+
+test('a stock rejects an invalid location identity', () => {
+  assert.throws(
+    () => new Stock({ ...dto, locationId: '  ' }),
+    (error) => error instanceof LocationError && error.name === 'InvalidLocationIdError',
+  );
+});
+
+test('a zero stock is born with the location it is given', () => {
+  const located = Stock.zero(
+    new ArticleId('ART-1'),
+    new WarehouseId('WH-2'),
+    null,
+    new LocationId('LOC-1'),
+  );
+  const unlocated = Stock.zero(new ArticleId('ART-1'), new WarehouseId('WH-2'), null, null);
+
+  assert.ok(located.locationId instanceof LocationId);
+  assert.equal(located.locationId.value, 'LOC-1');
+  assert.equal(unlocated.locationId, null);
+  assert.equal(located.equals(unlocated), false);
+  assert.equal(
+    located.equals(
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', locationId: 'LOC-1', quantity: 0 }),
+    ),
+    true,
   );
 });

@@ -11,9 +11,8 @@ import { LocationRules } from './rules.js';
  * derivada de esa forma, no un dato de entrada: aceptarlo dejaria un codigo que no dice lo mismo
  * que los segmentos, y dos fuentes de verdad sobre la misma ubicacion.
  *
- * Todavia no participa de la identidad de la existencia: la existencia se sigue contando por
- * articulo + almacen + lote. Enlazarla con el registro de movimientos es una decision posterior,
- * no un efecto de que la ubicacion exista.
+ * Participa de la identidad de la existencia: una existencia se cuenta por articulo + almacen +
+ * lote + ubicacion, asi que dos estantes del mismo almacen guardan dos existencias distintas.
  */
 export class Location {
   readonly id: LocationId;

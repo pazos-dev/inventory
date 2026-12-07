@@ -1,18 +1,21 @@
+import type { LocationId } from '../../domain/location/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import type { LotId, Stock, StockMinimum } from '../../domain/stock/index.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
 
 /**
- * Clave de una existencia: articulo, almacen y lote.
+ * Clave de una existencia: articulo, almacen, lote y ubicacion.
  *
- * La identidad de una existencia incluye el lote, asi que la lectura se pide por la identidad
- * completa y no por el almacen suelto. `lotId: null` es la existencia sin lote, una clave valida y
- * distinta de las que si tienen lote.
+ * La identidad de una existencia incluye el lote y la ubicacion, asi que la lectura se pide por la
+ * identidad completa y no por el almacen suelto. `lotId: null` es la existencia sin lote y
+ * `locationId: null` la que no esta ubicada: dos claves validas y distintas de las que si lo
+ * tienen.
  */
 export interface StockKey {
   readonly articleId: ArticleId;
   readonly warehouseId: WarehouseId;
   readonly lotId: LotId | null;
+  readonly locationId: LocationId | null;
 }
 
 /**
@@ -27,8 +30,8 @@ export interface StockReader {
   findMany(keys: readonly StockKey[]): Promise<readonly Stock[]>;
 
   /**
-   * Una existencia por lote, sin orden garantizado; el articulo o el par que no tiene existencias
-   * responde `[]`.
+   * Una existencia por lote y ubicacion, sin orden garantizado; el articulo o el par que no tiene
+   * existencias responde `[]`.
    *
    * Sin `warehouseId` no hay par que fijar: la respuesta cruza todos los almacenes del articulo.
    * No hay promesa de orden ni de pagina: el adaptador devuelve lo que tiene.
@@ -37,7 +40,7 @@ export interface StockReader {
 }
 
 /**
- * Existencias por articulo, almacen y lote.
+ * Existencias por articulo, almacen, lote y ubicacion.
  *
  * No hay alta explicita: un movimiento que entra a una identidad sin registro previo crea la
  * existencia, porque la existencia es la proyeccion del historial.

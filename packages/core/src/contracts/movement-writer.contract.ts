@@ -1,4 +1,4 @@
-import { equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { MovementWriter } from '../application/movement/index.js';
@@ -16,6 +16,7 @@ function sampleMovement(id: string): Movement {
     reason: 'purchase',
     originWarehouseId: null,
     destinationWarehouseId: 'WH-1',
+    destinationLocationId: 'LOC-1',
     quantity: 10,
     occurredAt: new Date('2026-01-15T10:00:00.000Z'),
   });
@@ -55,5 +56,22 @@ export function movementWriterContract({ createWriter }: MovementWriterContractF
     equal(stored.destination?.value, movement.destination?.value);
     equal(stored.quantity.value, movement.quantity.value);
     equal(stored.occurredAt.getTime(), movement.occurredAt.getTime());
+  });
+
+  test('movement writer hands back the location of each effect of the stored movement', async () => {
+    const writer = await createWriter();
+    await writer.insert(sampleMovement('MOV-1'));
+
+    const insertion = await writer.insert(sampleMovement('MOV-1'));
+
+    ok(insertion.status === 'alreadyRecorded');
+    deepEqual(
+      insertion.movement.effects.map((effect) => [
+        effect.warehouseId.value,
+        effect.direction,
+        effect.locationId?.value ?? null,
+      ]),
+      [['WH-1', 'in', 'LOC-1']],
+    );
   });
 }

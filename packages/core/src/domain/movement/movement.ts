@@ -1,3 +1,4 @@
+import type { LocationId } from '../location/index.js';
 import { ArticleId } from '../shared/index.js';
 import type { Quantity } from '../shared/value-objects/quantity.js';
 import type { WarehouseId } from '../warehouse/index.js';
@@ -17,9 +18,9 @@ import { MovementId } from './value-objects/movement-id.js';
  * `occurredAt` es la fecha del negocio; el movimiento no consulta si el articulo o los almacenes
  * existen, porque el dominio no tiene repositorios.
  *
- * El lote no se deduce ni se reparte: lo declara quien registra el hecho, uno por lado. Un
- * movimiento sin lote afecta la existencia sin lote del almacen que corresponda, y si el articulo
- * se sigue por lote lo decide el catalogo, no esta entidad.
+ * El lote y la ubicacion no se deducen ni se reparten: los declara quien registra el hecho, uno por
+ * lado. Un movimiento sin lote afecta la existencia sin lote del almacen que corresponda, y uno sin
+ * ubicacion, la existencia sin ubicar; si el articulo se sigue por lote lo decide el catalogo.
  *
  * El motivo explica el hecho y ademas lo limita: cada motivo admite ciertas direcciones, asi que
  * una venta no puede aumentar la existencia. La referencia es opaca: el core la guarda recortada y
@@ -32,6 +33,8 @@ export class Movement {
   readonly reference: string | null;
   readonly origin: WarehouseId | null;
   readonly destination: WarehouseId | null;
+  readonly originLocation: LocationId | null;
+  readonly destinationLocation: LocationId | null;
   readonly kind: MovementKind;
   readonly effects: readonly StockEffect[];
   readonly quantity: Quantity;
@@ -44,6 +47,8 @@ export class Movement {
     this.reference = MovementRules.reference(dto.reference);
     this.origin = MovementRules.warehouseOrNull(dto.originWarehouseId);
     this.destination = MovementRules.warehouseOrNull(dto.destinationWarehouseId);
+    this.originLocation = MovementRules.locationOrNull(dto.originLocationId);
+    this.destinationLocation = MovementRules.locationOrNull(dto.destinationLocationId);
     this.quantity = MovementRules.quantity(dto.quantity);
     this.occurredAt = MovementRules.occurredAt(dto.occurredAt);
     this.effects = MovementRules.effects(
@@ -51,6 +56,8 @@ export class Movement {
       this.destination,
       MovementRules.lotOrNull(dto.originLotId),
       MovementRules.lotOrNull(dto.destinationLotId),
+      this.originLocation,
+      this.destinationLocation,
     );
     MovementRules.assertReasonDirections(this.effects, this.reason);
     this.kind = MovementRules.kind(this.effects);

@@ -17,12 +17,27 @@ const first = 'WH-1';
 const second = 'WH-2';
 const lot = 'LOT-1';
 
-function stock(articleId, warehouseId, lotId, quantity) {
-  return new Stock({ articleId, warehouseId, lotId, quantity });
+function stock(articleId, warehouseId, lotId, quantity, locationId = null) {
+  return new Stock({ articleId, warehouseId, lotId, locationId, quantity });
 }
 
 function stockKey(item) {
-  return JSON.stringify([item.articleId.value, item.warehouseId.value, item.lotId?.value ?? null]);
+  return JSON.stringify([
+    item.articleId.value,
+    item.warehouseId.value,
+    item.lotId?.value ?? null,
+    item.locationId?.value ?? null,
+  ]);
+}
+
+/** Identidad con ubicacion: los casos con ubicaciones no pueden confundirlas con «sin ubicar». */
+function describeLocatedStocks(items) {
+  return items
+    .map(
+      (item) =>
+        `${item.warehouseId.value}|${item.lotId?.value ?? 'none'}|${item.locationId?.value ?? 'none'}|${item.quantity.value}`,
+    )
+    .sort();
 }
 
 function describeStocks(items) {
@@ -82,9 +97,14 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
   const repository = {
     findMany: async (keys) => {
       calls.findMany += 1;
-      return keys.flatMap(({ articleId, warehouseId, lotId }) => {
+      return keys.flatMap(({ articleId, warehouseId, lotId, locationId }) => {
         const found = stored.get(
-          JSON.stringify([articleId.value, warehouseId.value, lotId?.value ?? null]),
+          JSON.stringify([
+            articleId.value,
+            warehouseId.value,
+            lotId?.value ?? null,
+            locationId?.value ?? null,
+          ]),
         );
         return found === undefined ? [] : [found];
       });
@@ -475,6 +495,7 @@ test('rebuilding the history after registering the movements reproduces the stor
         stocks: ledger.stocks,
         articles,
         minimums,
+        locations: { existsIn: async () => true },
         unitOfWork: ledger.unitOfWork,
       },
       dto,
@@ -528,9 +549,14 @@ function createLedger() {
 
   const stockStore = {
     findMany: async (keys) =>
-      keys.flatMap(({ articleId, warehouseId, lotId }) => {
+      keys.flatMap(({ articleId, warehouseId, lotId, locationId }) => {
         const found = stocks.get(
-          JSON.stringify([articleId.value, warehouseId.value, lotId?.value ?? null]),
+          JSON.stringify([
+            articleId.value,
+            warehouseId.value,
+            lotId?.value ?? null,
+            locationId?.value ?? null,
+          ]),
         );
         return found === undefined ? [] : [found];
       }),
@@ -571,4 +597,125 @@ test('the replay follows the recording order, so a tie on the business date cann
   assert.equal(result.movements, 2);
   assert.equal(store.all().length, 1);
   assert.equal(store.all()[0].quantity.value, 6);
+});
+
+test('rebuilding keeps two locations of the same pair apart', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), {
+      quantity: 10,
+      destinationLocationId: 'LOC-1',
+    }),
+    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), {
+      quantity: 4,
+      destinationLocationId: 'LOC-2',
+    }),
+    movementOf('MOV-3', new Date('2026-01-03T00:00:00.000Z'), {
+      reason: 'adjustment',
+      originWarehouseId: first,
+      originLocationId: 'LOC-1',
+      destinationWarehouseId: first,
+      destinationLocationId: 'LOC-2',
+      quantity: 6,
+    }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  // Dos ubicaciones del mismo par son dos existencias: la identidad incluye la ubicacion.
+  assert.equal(result.stocks.length, 2);
+  assert.deepEqual(describeLocatedStocks(result.stocks), [
+    `${first}|none|LOC-1|4`,
+    `${first}|none|LOC-2|10`,
+  ]);
+  assert.deepEqual(describeLocatedStocks(store.all()), describeLocatedStocks(result.stocks));
+});
+
+test('the rebuild never asks for the locations: the history already carries them', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), {
+      quantity: 10,
+      destinationLocationId: 'LOC-1',
+    }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+  const asked = [];
+  const locations = {
+    existsIn: async (warehouseId, locationId) => {
+      asked.push(`${warehouseId.value}|${locationId.value}`);
+      return true;
+    },
+  };
+
+  const result = await rebuild({
+    ...rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }),
+    locations,
+  });
+
+  assert.deepEqual(asked, []);
+  assert.deepEqual(describeLocatedStocks(result.stocks), [`${first}|none|LOC-1|10`]);
+});
+
+test('rebuilding after registering located movements reproduces the stored stocks', async () => {
+  const occurred = (day) => new Date(`2026-01-0${day}T00:00:00.000Z`);
+  const inbound = {
+    id: 'MOV-1',
+    articleId: article,
+    reason: 'purchase',
+    originWarehouseId: null,
+    destinationWarehouseId: first,
+    destinationLocationId: 'LOC-1',
+    quantity: 10,
+    occurredAt: occurred(2),
+  };
+  const moved = {
+    id: 'MOV-2',
+    articleId: article,
+    reason: 'adjustment',
+    originWarehouseId: first,
+    originLocationId: 'LOC-1',
+    destinationWarehouseId: first,
+    destinationLocationId: 'LOC-2',
+    quantity: 4,
+    occurredAt: occurred(3),
+  };
+
+  const ledger = createLedger();
+  const articles = { describe: async () => ({ exists: true, lotPolicy: 'none' }) };
+  const minimums = { findMany: async () => [] };
+  const locations = { existsIn: async () => true };
+
+  for (const dto of [inbound, moved]) {
+    await MovementCommands.register(
+      {
+        movements: ledger.movements,
+        stocks: ledger.stocks,
+        articles,
+        minimums,
+        locations,
+        unitOfWork: ledger.unitOfWork,
+      },
+      dto,
+    );
+  }
+
+  assert.deepEqual(describeLocatedStocks(ledger.all()), [
+    `${first}|none|LOC-1|6`,
+    `${first}|none|LOC-2|4`,
+  ]);
+
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild({
+    movements: ledger.movements,
+    stocks: store.repository,
+    unitOfWork: unitOfWork.unitOfWork,
+  });
+
+  assert.equal(result.movements, 2);
+  assert.deepEqual(describeLocatedStocks(result.stocks), describeLocatedStocks(ledger.all()));
+  assert.deepEqual(describeLocatedStocks(store.all()), describeLocatedStocks(ledger.all()));
 });

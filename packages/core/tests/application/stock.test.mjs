@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   ArticleIdError,
+  LocationError,
   LotIdError,
   Stock,
   StockQueries,
@@ -16,8 +17,8 @@ const second = 'WH-2';
 const lot = 'LOT-1';
 const otherLot = 'LOT-2';
 
-function stock(articleId, warehouseId, lotId, quantity) {
-  return new Stock({ articleId, warehouseId, lotId, quantity });
+function stock(articleId, warehouseId, lotId, quantity, locationId = null) {
+  return new Stock({ articleId, warehouseId, lotId, locationId, quantity });
 }
 
 function stockKey(item) {
@@ -25,6 +26,7 @@ function stockKey(item) {
     item.articleId.value,
     item.warehouseId.value,
     item.lotId?.value ?? null,
+    item.locationId?.value ?? null,
   ]);
 }
 
@@ -40,9 +42,14 @@ function createStore(initial = []) {
   const reader = {
     findMany: async (keys) => {
       calls.findMany += 1;
-      return keys.flatMap(({ articleId, warehouseId, lotId }) => {
+      return keys.flatMap(({ articleId, warehouseId, lotId, locationId }) => {
         const found = stocks.get(
-          JSON.stringify([articleId.value, warehouseId.value, lotId?.value ?? null]),
+          JSON.stringify([
+            articleId.value,
+            warehouseId.value,
+            lotId?.value ?? null,
+            locationId?.value ?? null,
+          ]),
         );
         return found === undefined ? [] : [found];
       });
@@ -307,5 +314,49 @@ test('totalling with an invalid warehouse id fails before asking the reader', as
   await assert.rejects(
     () => StockQueries.total(createForbiddenReader(), { articleId: article, warehouseId: '  ' }),
     (error) => error instanceof WarehouseError && error.name === 'InvalidWarehouseIdError',
+  );
+});
+
+test('reading a stock with a location returns the stock of that location', async () => {
+  const store = createStore([
+    stock(article, first, null, 5),
+    stock(article, first, null, 7, 'LOC-1'),
+    stock(article, first, null, 11, 'LOC-2'),
+  ]);
+
+  const found = await StockQueries.get(store.reader, {
+    articleId: article,
+    warehouseId: first,
+    locationId: ' LOC-1 ',
+  });
+
+  assert.ok(found instanceof Stock);
+  assert.equal(found.locationId.value, 'LOC-1');
+  assert.equal(found.quantity.value, 7);
+  assert.deepEqual(store.calls, { findMany: 1, findByArticle: 0, saveMany: 0 });
+});
+
+test('reading without a location reads the stock with no location, not the located ones', async () => {
+  const store = createStore([stock(article, first, null, 5), stock(article, first, null, 7, 'LOC-1')]);
+
+  const found = await StockQueries.get(store.reader, { articleId: article, warehouseId: first });
+
+  assert.ok(found instanceof Stock);
+  assert.equal(found.locationId, null);
+  assert.equal(found.quantity.value, 5);
+});
+
+test('reading with an invalid location id fails before asking the reader', async () => {
+  await assert.rejects(
+    () =>
+      StockQueries.get(createForbiddenReader(), {
+        articleId: article,
+        warehouseId: first,
+        locationId: '  ',
+      }),
+    (error) =>
+      error instanceof LocationError &&
+      error.name === 'InvalidLocationIdError' &&
+      error.message === 'location id must be a non-empty string',
   );
 });

@@ -1,4 +1,4 @@
-import { equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { PageQuery } from '../application/shared/index.js';
@@ -26,6 +26,7 @@ function sampleMovement(id: string, quantity: number, occurredAt: Date = JANUARY
     reason: 'purchase',
     originWarehouseId: null,
     destinationWarehouseId: 'WH-1',
+    destinationLocationId: 'LOC-1',
     quantity,
     occurredAt,
   });
@@ -80,6 +81,41 @@ export function movementReaderContract({ createReader, seed }: MovementReaderCon
     const onlyOne = await reader.list(page(1, 0));
 
     equal(onlyOne.length, 1);
+  });
+
+  test('movement reader returns the location of each effect of a stored movement', async () => {
+    const reader = await createReader([
+      new Movement({
+        id: 'MOV-LOCATED',
+        articleId: 'ART-1',
+        reason: 'adjustment',
+        originWarehouseId: 'WH-1',
+        originLocationId: 'LOC-1',
+        destinationWarehouseId: 'WH-2',
+        destinationLocationId: 'LOC-2',
+        quantity: 1,
+        occurredAt: JANUARY,
+      }),
+    ]);
+
+    const listed = await reader.list(page(1, 0));
+
+    // El historial conserva la ubicacion de cada lado: es parte de la identidad que el movimiento toca.
+    deepEqual(
+      listed.map((movement) =>
+        movement.effects.map((effect) => [
+          effect.warehouseId.value,
+          effect.direction,
+          effect.locationId?.value ?? null,
+        ]),
+      ),
+      [
+        [
+          ['WH-1', 'out', 'LOC-1'],
+          ['WH-2', 'in', 'LOC-2'],
+        ],
+      ],
+    );
   });
 
   test('movement reader lists in the order the movements were recorded', async () => {

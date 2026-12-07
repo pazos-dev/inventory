@@ -2,6 +2,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { StockKey, StockReader, StockRepository } from '../application/stock/index.js';
+import { LocationId } from '../domain/location/index.js';
 import { ArticleId } from '../domain/shared/index.js';
 import { LotId, Stock } from '../domain/stock/index.js';
 import { WarehouseId } from '../domain/warehouse/index.js';
@@ -22,23 +23,32 @@ const second = new WarehouseId('WH-2');
 const unknown = new WarehouseId('WH-3');
 const lot = new LotId('LOT-1');
 const otherLot = new LotId('LOT-2');
+const location = new LocationId('LOC-1');
+const otherLocation = new LocationId('LOC-2');
 
 function stock(
   articleId: ArticleId,
   warehouseId: WarehouseId,
   lotId: LotId | null,
   quantity: number,
+  locationId: LocationId | null = null,
 ): Stock {
   return new Stock({
     articleId: articleId.value,
     warehouseId: warehouseId.value,
     lotId: lotId?.value ?? null,
+    locationId: locationId?.value ?? null,
     quantity,
   });
 }
 
-function key(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null): StockKey {
-  return { articleId, warehouseId, lotId };
+function key(
+  articleId: ArticleId,
+  warehouseId: WarehouseId,
+  lotId: LotId | null,
+  locationId: LocationId | null = null,
+): StockKey {
+  return { articleId, warehouseId, lotId, locationId };
 }
 
 /** Lote y cantidad, sin almacen: los casos de `findByArticle` con almacen ya fijan el par. */
@@ -122,6 +132,7 @@ export function stockReaderContract({
     await seed(reader, [
       stock(article, first, null, 5),
       stock(article, first, lot, 7),
+      stock(article, first, lot, 19, location),
       stock(article, second, lot, 11),
       stock(article, second, otherLot, 13),
       stock(otherArticle, second, lot, 17),
@@ -129,19 +140,20 @@ export function stockReaderContract({
 
     const found = await reader.findByArticle(article);
 
-    // Los dos almacenes del articulo con sus lotes y cantidades, y el articulo de al lado afuera.
+    // Los dos almacenes del articulo con sus lotes, ubicaciones y cantidades, y el de al lado afuera.
     deepEqual(
       found
         .map(
           (saved) =>
-            `${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.quantity.value}`,
+            `${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.locationId?.value ?? 'none'}|${saved.quantity.value}`,
         )
         .sort(),
       [
-        `${first.value}|none|5`,
-        `${first.value}|${lot.value}|7`,
-        `${second.value}|${lot.value}|11`,
-        `${second.value}|${otherLot.value}|13`,
+        `${first.value}|none|none|5`,
+        `${first.value}|${lot.value}|none|7`,
+        `${first.value}|${lot.value}|${location.value}|19`,
+        `${second.value}|${lot.value}|none|11`,
+        `${second.value}|${otherLot.value}|none|13`,
       ].sort(),
     );
   });
@@ -169,6 +181,31 @@ export function stockReaderContract({
       (await reader.findByArticle(article, first)).map(label).sort().join('|');
 
     equal(await ordered(), await ordered());
+  });
+
+  test('stock reader keeps two stocks of the same warehouse and lot apart by location', async () => {
+    const reader = await createReader();
+    await seed(reader, [
+      stock(article, first, lot, 5, location),
+      stock(article, first, lot, 7, otherLocation),
+      stock(article, first, lot, 11),
+    ]);
+
+    const found = await reader.findByArticle(article, first);
+    const located = await reader.findMany([
+      key(article, first, lot, location),
+      key(article, first, lot, otherLocation),
+      key(article, first, lot, null),
+    ]);
+
+    equal(found.length, 3);
+    equal(
+      located
+        .map((saved) => `${saved.locationId?.value ?? 'none'}:${saved.quantity.value}`)
+        .sort()
+        .join('|'),
+      ['none:11', `${location.value}:5`, `${otherLocation.value}:7`].sort().join('|'),
+    );
   });
 
   test('stock reader returns only the stocks that exist', async () => {

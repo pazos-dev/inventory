@@ -1,3 +1,4 @@
+import { LocationId } from '../location/index.js';
 import { NumberRules } from '../shared/rules/number.js';
 import { Quantity } from '../shared/value-objects/quantity.js';
 import { StockError } from './errors.js';
@@ -49,6 +50,23 @@ export class StockRules {
 
   /** La ausencia de lote es un valor con el que se compara, no un caso aparte. */
   static sameLot(first: LotId | null, second: LotId | null): boolean {
+    if (first === null || second === null) {
+      return first === second;
+    }
+
+    return first.equals(second);
+  }
+
+  /**
+   * Ubicacion presente o ausente: `null` y `undefined` son "sin ubicar"; el resto se valida como
+   * ubicacion.
+   */
+  static locationOrNull(value: string | null | undefined): LocationId | null {
+    return value === null || value === undefined ? null : new LocationId(value);
+  }
+
+  /** La ausencia de ubicacion es un valor con el que se compara, no un caso aparte. */
+  static sameLocation(first: LocationId | null, second: LocationId | null): boolean {
     if (first === null || second === null) {
       return first === second;
     }

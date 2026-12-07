@@ -2,6 +2,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { StockKey, StockRepository } from '../application/stock/index.js';
+import { LocationId } from '../domain/location/index.js';
 import { ArticleId } from '../domain/shared/index.js';
 import { LotId, Stock } from '../domain/stock/index.js';
 import { WarehouseId } from '../domain/warehouse/index.js';
@@ -25,23 +26,41 @@ const second = new WarehouseId('WH-2');
 const unknown = new WarehouseId('WH-3');
 const lot = new LotId('LOT-1');
 const otherLot = new LotId('LOT-2');
+const location = new LocationId('LOC-1');
+const otherLocation = new LocationId('LOC-2');
 
 function stock(
   articleId: ArticleId,
   warehouseId: WarehouseId,
   lotId: LotId | null,
   quantity: number,
+  locationId: LocationId | null = null,
 ): Stock {
   return new Stock({
     articleId: articleId.value,
     warehouseId: warehouseId.value,
     lotId: lotId?.value ?? null,
+    locationId: locationId?.value ?? null,
     quantity,
   });
 }
 
-function key(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null): StockKey {
-  return { articleId, warehouseId, lotId };
+function key(
+  articleId: ArticleId,
+  warehouseId: WarehouseId,
+  lotId: LotId | null,
+  locationId: LocationId | null = null,
+): StockKey {
+  return { articleId, warehouseId, lotId, locationId };
+}
+
+function describeLocatedStocks(stocks: readonly Stock[]): readonly string[] {
+  return stocks
+    .map(
+      (saved) =>
+        `${saved.warehouseId.value}|${saved.lotId?.value ?? 'none'}|${saved.locationId?.value ?? 'none'}|${saved.quantity.value}`,
+    )
+    .sort();
 }
 
 function describeStocks(stocks: readonly Stock[]): readonly string[] {
@@ -136,6 +155,52 @@ export function stockRepositoryContract({
     equal(withoutLot[0]?.quantity.value, 5);
   });
 
+  test('stock repository keeps two stocks of the same pair apart by location', async () => {
+    const repository = await createRepository();
+    await seed(repository, [
+      stock(article, first, lot, 5, location),
+      stock(article, first, lot, 7, otherLocation),
+      stock(article, first, lot, 11),
+    ]);
+
+    const found = await repository.findMany([
+      key(article, first, lot, location),
+      key(article, first, lot, otherLocation),
+      key(article, first, lot, null),
+    ]);
+
+    // Misma pareja: solo la ubicacion los distingue, y la que no esta ubicada es otra clave.
+    equal(found.length, 3);
+    deepEqual(
+      describeLocatedStocks(found),
+      [
+        `${first.value}|${lot.value}|none|11`,
+        `${first.value}|${lot.value}|${location.value}|5`,
+        `${first.value}|${lot.value}|${otherLocation.value}|7`,
+      ].sort(),
+    );
+  });
+
+  test('stock repository reads the located stocks of a warehouse and keeps the other warehouses out', async () => {
+    const repository = await createRepository();
+    await seed(repository, [
+      stock(article, first, lot, 5, location),
+      stock(article, second, lot, 7, location),
+      stock(otherArticle, first, lot, 9, location),
+    ]);
+
+    const pair = await repository.findByArticle(article, first);
+    const everywhere = await repository.findByArticle(article);
+
+    equal(pair.length, 1);
+    equal(pair[0]?.warehouseId.value, first.value);
+    equal(pair[0]?.locationId?.value, location.value);
+    deepEqual(describeLocatedStocks(everywhere), [
+      `${first.value}|${lot.value}|${location.value}|5`,
+      `${second.value}|${lot.value}|${location.value}|7`,
+    ]);
+  });
+
   test('stock repository returns nothing for a lot that does not exist', async () => {
     const repository = await createRepository();
     const missingLot = new LotId('LOT-3');
@@ -176,6 +241,26 @@ export function stockRepositoryContract({
         .join('|'),
       [`${first.value}|${lot.value}|11`, `${second.value}|${otherLot.value}|13`].sort().join('|'),
     );
+  });
+
+  test('stock repository replaces located stocks by the whole identity', async () => {
+    const repository = await createRepository();
+    await seed(repository, [
+      stock(article, first, lot, 5, location),
+      stock(article, first, lot, 7),
+    ]);
+
+    // La ubicacion es identidad: el lote nuevo no puede tapar la existencia sin ubicar ni la ubicada.
+    await repository.replaceAll([stock(article, first, lot, 13, otherLocation)]);
+    const kept = await repository.findMany([
+      key(article, first, lot, location),
+      key(article, first, lot, null),
+      key(article, first, lot, otherLocation),
+    ]);
+
+    equal(kept.length, 1);
+    equal(kept[0]?.locationId?.value, otherLocation.value);
+    equal(kept[0]?.quantity.value, 13);
   });
 
   test('stock repository empties the store when it replaces with nothing', async () => {

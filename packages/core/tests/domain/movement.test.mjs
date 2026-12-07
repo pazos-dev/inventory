@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   ArticleId,
   ArticleIdError,
+  LocationError,
+  LocationId,
   LotId,
   LotIdError,
   MOVEMENT_REASONS,
@@ -18,6 +20,14 @@ import {
 const occurredAt = new Date('2026-01-15T10:00:00.000Z');
 
 /** Lo observable de un efecto, en el orden en que el movimiento los deduce. */
+function describeLocations(effects) {
+  return effects.map((effect) => [
+    effect.warehouseId.value,
+    effect.direction,
+    effect.locationId?.value ?? null,
+  ]);
+}
+
 function describeEffects(effects) {
   return effects.map((effect) => [
     effect.warehouseId.value,
@@ -386,4 +396,133 @@ test('the reference is opaque text: absent is null, present is trimmed, blank is
       (error) => error instanceof MovementError && error.name === 'InvalidMovementReferenceError',
     );
   }
+});
+
+test('an effect carries the location of its own side', () => {
+  const transfer = new Movement({
+    ...entering,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    originLocationId: ' LOC-1 ',
+    destinationWarehouseId: 'WH-2',
+    destinationLocationId: 'LOC-2',
+  });
+  const inbound = new Movement({ ...entering, destinationLocationId: 'LOC-2' });
+
+  assert.deepEqual(describeLocations(transfer.effects), [
+    ['WH-1', 'out', 'LOC-1'],
+    ['WH-2', 'in', 'LOC-2'],
+  ]);
+  assert.deepEqual(describeLocations(inbound.effects), [['WH-2', 'in', 'LOC-2']]);
+});
+
+test('a movement accepts no location, one location, or a location on each side', () => {
+  assert.equal(new Movement(entering).effects[0].locationId, null);
+  assert.equal(new Movement({ ...entering, destinationLocationId: null }).effects[0].locationId, null);
+  assert.equal(
+    new Movement({ ...entering, destinationLocationId: 'LOC-1' }).effects[0].locationId.value,
+    'LOC-1',
+  );
+});
+
+test('the movement exposes the location of each side', () => {
+  const movement = new Movement({
+    ...entering,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    originLocationId: 'LOC-1',
+    destinationWarehouseId: 'WH-2',
+    destinationLocationId: 'LOC-2',
+  });
+
+  assert.ok(movement.originLocation instanceof LocationId);
+  assert.ok(movement.destinationLocation instanceof LocationId);
+  assert.equal(movement.originLocation.value, 'LOC-1');
+  assert.equal(movement.destinationLocation.value, 'LOC-2');
+  assert.ok(Object.isFrozen(movement));
+});
+
+test('a movement rejects an invalid location identity', () => {
+  assert.throws(
+    () => new Movement({ ...entering, destinationLocationId: '  ' }),
+    (error) => error instanceof LocationError && error.name === 'InvalidLocationIdError',
+  );
+  assert.throws(
+    () =>
+      new Movement({
+        ...entering,
+        reason: 'adjustment',
+        originWarehouseId: 'WH-1',
+        originLocationId: '',
+        destinationWarehouseId: 'WH-2',
+      }),
+    (error) => error instanceof LocationError && error.name === 'InvalidLocationIdError',
+  );
+});
+
+test('a movement rejects a location without its warehouse', () => {
+  const rejects = (dto) =>
+    assert.throws(
+      () => new Movement({ ...entering, ...dto }),
+      (error) => error instanceof MovementError && error.name === 'InvalidMovementWarehousesError',
+    );
+
+  // Destino sin almacen pero con ubicacion: la ubicacion no tiene donde aplicarse.
+  rejects({
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+    destinationLocationId: 'LOC-2',
+  });
+  // Ubicacion de origen sin almacen de origen, con destino valido.
+  rejects({ originWarehouseId: null, originLocationId: 'LOC-1', destinationWarehouseId: 'WH-1' });
+});
+
+test('moving between two locations of the same warehouse is a movement', () => {
+  const movement = new Movement({
+    ...entering,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    originLocationId: 'LOC-1',
+    destinationWarehouseId: 'WH-1',
+    destinationLocationId: 'LOC-2',
+  });
+
+  assert.equal(movement.kind, 'transfer');
+  assert.deepEqual(describeLocations(movement.effects), [
+    ['WH-1', 'out', 'LOC-1'],
+    ['WH-1', 'in', 'LOC-2'],
+  ]);
+});
+
+test('a transfer to the same warehouse, lot and location moves nothing', () => {
+  assert.throws(
+    () =>
+      new Movement({
+        ...entering,
+        reason: 'adjustment',
+        originWarehouseId: 'WH-1',
+        originLotId: 'LOT-1',
+        originLocationId: 'LOC-1',
+        destinationWarehouseId: ' WH-1 ',
+        destinationLotId: 'LOT-1',
+        destinationLocationId: ' LOC-1 ',
+      }),
+    (error) => error instanceof MovementError && error.name === 'InvalidMovementSelfTransferError',
+  );
+});
+
+test('the self-transfer rule compares the whole identity: a different location is a movement', () => {
+  const movement = new Movement({
+    ...entering,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    originLotId: 'LOT-1',
+    originLocationId: 'LOC-1',
+    destinationWarehouseId: 'WH-1',
+    destinationLotId: 'LOT-1',
+    destinationLocationId: 'LOC-2',
+  });
+
+  assert.equal(movement.kind, 'transfer');
 });

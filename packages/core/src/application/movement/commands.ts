@@ -33,7 +33,12 @@ export type MovementRegistration =
 
 /** Clave de lectura de un efecto: la identidad completa de la existencia que va a tocar. */
 function stockKey(articleId: ArticleId, effect: StockEffect): StockKey {
-  return { articleId, warehouseId: effect.warehouseId, lotId: effect.lotId };
+  return {
+    articleId,
+    warehouseId: effect.warehouseId,
+    lotId: effect.lotId,
+    locationId: effect.locationId,
+  };
 }
 
 /** Clave en memoria para correlacionar lo leido con cada efecto sin depender del orden. */
@@ -42,6 +47,7 @@ function identity(entry: StockKey): string {
     entry.articleId.value,
     entry.warehouseId.value,
     entry.lotId?.value ?? null,
+    entry.locationId?.value ?? null,
   ]);
 }
 
@@ -111,6 +117,27 @@ async function minimumAlerts(
   return alerts;
 }
 
+/**
+ * Cada efecto que declara ubicacion tiene que apuntar a una ubicacion de su propio almacen.
+ *
+ * Lo pregunta quien registra el hecho y no el dominio: la ubicacion es un dato de otro modulo y el
+ * dominio no tiene repositorios. Se hace antes de abrir la transaccion por la misma razon que el
+ * catalogo: una tabla ajena no puede retener el lock del movimiento insertado.
+ */
+async function assertLocations(deps: MovementDependencies, movement: Movement): Promise<void> {
+  for (const effect of movement.effects) {
+    const locationId = effect.locationId;
+
+    if (locationId === null) {
+      continue;
+    }
+
+    if (!(await deps.locations.existsIn(effect.warehouseId, locationId))) {
+      throw MovementError.locationNotInWarehouse(locationId.value, effect.warehouseId.value);
+    }
+  }
+}
+
 export class MovementCommands {
   private constructor() {}
 
@@ -129,6 +156,7 @@ export class MovementCommands {
     }
 
     MovementRules.assertLotPolicy(movement.effects, article.lotPolicy);
+    await assertLocations(deps, movement);
 
     return deps.unitOfWork.run<MovementRegistration>(async () => {
       const insertion = await deps.movements.insert(movement);
@@ -147,7 +175,7 @@ export class MovementCommands {
         MovementRules.applyTo(
           effect,
           current.get(identity(stockKey(movement.articleId, effect))) ??
-            Stock.zero(movement.articleId, effect.warehouseId, effect.lotId),
+            Stock.zero(movement.articleId, effect.warehouseId, effect.lotId, effect.locationId),
           movement.quantity,
         ),
       );

@@ -21,18 +21,24 @@ export class StockQueries {
   /**
    * La ausencia es una respuesta; una identidad invalida falla como error de dominio.
    *
-   * `lotId` ausente o `null` es la existencia sin lote, que es una identidad valida y distinta de
-   * las que si tienen lote.
+   * `lotId` ausente o `null` es la existencia sin lote y `locationId` ausente o `null` la que no
+   * esta ubicada: las dos son identidades validas y distintas de las que si lo tienen.
    */
   static async get(
     reader: StockReader,
-    key: { articleId: string; warehouseId: string; lotId?: string | null },
+    key: {
+      articleId: string;
+      warehouseId: string;
+      lotId?: string | null;
+      locationId?: string | null;
+    },
   ): Promise<Stock | null> {
     const found = await reader.findMany([
       {
         articleId: new ArticleId(key.articleId),
         warehouseId: new WarehouseId(key.warehouseId),
         lotId: StockRules.lotOrNull(key.lotId),
+        locationId: StockRules.locationOrNull(key.locationId),
       },
     ]);
 
@@ -40,7 +46,8 @@ export class StockQueries {
   }
 
   /**
-   * Una existencia por lote, la que no tiene lote incluida, y sin orden garantizado.
+   * Una existencia por lote y ubicacion, la que no tiene lote y la que no esta ubicada incluidas, y
+   * sin orden garantizado.
    *
    * Con almacen se limita a ese par; sin almacen devuelve todo lo que el articulo tiene en todos.
    */

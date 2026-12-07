@@ -8,9 +8,10 @@
  * `reason` es obligatorio: un hecho sin motivo no se puede leer ni auditar despues. `reference` es
  * opaca y opcional, la aporta quien registra el hecho; el core no la interpreta.
  *
- * El lote lo declara quien registra el hecho, uno por almacen: no hay asignacion automatica. Si el
- * articulo se sigue por lote, declararlo es obligatorio; si no, declararlo es un error. Omitirlo
- * significa que el movimiento toca la existencia sin lote.
+ * El lote y la ubicacion los declara quien registra el hecho, uno por almacen: no hay asignacion
+ * automatica. Si el articulo se sigue por lote, declararlo es obligatorio; si no, declararlo es un
+ * error. Omitirlo significa que el movimiento toca la existencia sin lote, y omitir la ubicacion
+ * significa que toca la existencia sin ubicar.
  */
 export interface CreateMovementDto {
   readonly id: string;
@@ -27,6 +28,10 @@ export interface CreateMovementDto {
   readonly originLotId?: string | null;
   /** Lote que entra al destino; ausente o null es la existencia sin lote. */
   readonly destinationLotId?: string | null;
+  /** Ubicacion de la que sale el articulo; ausente o null es la existencia sin ubicar. */
+  readonly originLocationId?: string | null;
+  /** Ubicacion a la que entra el articulo; ausente o null es la existencia sin ubicar. */
+  readonly destinationLocationId?: string | null;
   readonly quantity: number;
   readonly occurredAt: Date;
 }

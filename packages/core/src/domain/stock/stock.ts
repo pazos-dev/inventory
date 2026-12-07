@@ -1,3 +1,4 @@
+import type { LocationId } from '../location/index.js';
 import { ArticleId } from '../shared/index.js';
 import { Quantity } from '../shared/value-objects/quantity.js';
 import { WarehouseId } from '../warehouse/index.js';
@@ -6,12 +7,14 @@ import { StockRules } from './rules.js';
 import type { LotId } from './value-objects/lot-id.js';
 
 /**
- * Existencia de un articulo dentro de un almacen y, si corresponde, de un lote.
+ * Existencia de un articulo dentro de un almacen, de un lote y de una ubicacion fisica.
  *
- * Entidad: su identidad es el articulo + el almacen + el lote, y la cantidad es estado, no
- * identidad. Dos lotes del mismo articulo en el mismo almacen son dos existencias distintas: el
- * lote no es un atributo de la cantidad, es parte de que estamos contando. El lote es opcional,
- * y `null` es la existencia sin lote, no la ausencia de existencia.
+ * Entidad: su identidad es el articulo + el almacen + el lote + la ubicacion, y la cantidad es
+ * estado, no identidad. Dos lotes del mismo articulo en el mismo almacen son dos existencias
+ * distintas: el lote no es un atributo de la cantidad, es parte de que estamos contando. Lo mismo
+ * pasa con la ubicacion: dos estantes del mismo almacen y del mismo lote son dos existencias, no un
+ * saldo repartido. Lote y ubicacion son opcionales, y `null` es la existencia sin lote o sin ubicar,
+ * no la ausencia de existencia.
  *
  * Es la proyeccion materializada del historial de movimientos: se puede reconstruir y nunca se
  * edita a mano, solo aumenta o disminuye con operaciones explicitas.
@@ -24,22 +27,30 @@ export class Stock {
   readonly articleId: ArticleId;
   readonly warehouseId: WarehouseId;
   readonly lotId: LotId | null;
+  readonly locationId: LocationId | null;
   readonly quantity: Quantity;
 
   constructor(dto: CreateStockDto) {
     this.articleId = new ArticleId(dto.articleId);
     this.warehouseId = new WarehouseId(dto.warehouseId);
     this.lotId = StockRules.lotOrNull(dto.lotId);
+    this.locationId = StockRules.locationOrNull(dto.locationId);
     this.quantity = new Quantity(dto.quantity);
     Object.freeze(this);
   }
 
   /** Primer ingreso a una identidad: la existencia existe con cero unidades y la crea el constructor. */
-  static zero(articleId: ArticleId, warehouseId: WarehouseId, lotId: LotId | null): Stock {
+  static zero(
+    articleId: ArticleId,
+    warehouseId: WarehouseId,
+    lotId: LotId | null,
+    locationId: LocationId | null,
+  ): Stock {
     return new Stock({
       articleId: articleId.value,
       warehouseId: warehouseId.value,
       lotId: lotId?.value ?? null,
+      locationId: locationId?.value ?? null,
       quantity: 0,
     });
   }
@@ -58,12 +69,13 @@ export class Stock {
     return this.next(StockRules.quantityAfterDecrease(this.quantity, quantity));
   }
 
-  /** Igualdad por identidad: mismo articulo en el mismo almacen y con el mismo lote. */
+  /** Igualdad por identidad: mismo articulo, almacen, lote y ubicacion. */
   equals(other: Stock): boolean {
     return (
       this.articleId.equals(other.articleId) &&
       this.warehouseId.equals(other.warehouseId) &&
-      StockRules.sameLot(this.lotId, other.lotId)
+      StockRules.sameLot(this.lotId, other.lotId) &&
+      StockRules.sameLocation(this.locationId, other.locationId)
     );
   }
 
@@ -72,6 +84,7 @@ export class Stock {
       articleId: this.articleId.value,
       warehouseId: this.warehouseId.value,
       lotId: this.lotId?.value ?? null,
+      locationId: this.locationId?.value ?? null,
       quantity: quantity.value,
     });
   }

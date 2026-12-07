@@ -40,12 +40,17 @@ function createCatalog(known = ['ART-1'], lotPolicy = 'none') {
  * falla, como la transaccion del adaptador.
  */
 function createLedger(initial = []) {
-  const key = (articleId, warehouseId, lotId = null) =>
-    JSON.stringify([articleId, warehouseId, lotId]);
+  const key = (articleId, warehouseId, lotId = null, locationId = null) =>
+    JSON.stringify([articleId, warehouseId, lotId, locationId]);
   const transaction = { depth: 0 };
   let stocks = new Map(
     initial.map((stock) => [
-      key(stock.articleId.value, stock.warehouseId.value, stock.lotId?.value ?? null),
+      key(
+        stock.articleId.value,
+        stock.warehouseId.value,
+        stock.lotId?.value ?? null,
+        stock.locationId?.value ?? null,
+      ),
       stock,
     ]),
   );
@@ -58,8 +63,10 @@ function createLedger(initial = []) {
     findMany: async (keys) => {
       assert.ok(transaction.depth > 0, 'a stock is only read inside the unit of work');
       stockCalls.findMany += 1;
-      return keys.flatMap(({ articleId, warehouseId, lotId }) => {
-        const found = stocks.get(key(articleId.value, warehouseId.value, lotId?.value ?? null));
+      return keys.flatMap(({ articleId, warehouseId, lotId, locationId }) => {
+        const found = stocks.get(
+          key(articleId.value, warehouseId.value, lotId?.value ?? null, locationId?.value ?? null),
+        );
         return found === undefined ? [] : [found];
       });
     },
@@ -74,13 +81,18 @@ function createLedger(initial = []) {
       stockCalls.saveMany += 1;
       for (const stock of batch) {
         stocks.set(
-          key(stock.articleId.value, stock.warehouseId.value, stock.lotId?.value ?? null),
+          key(
+            stock.articleId.value,
+            stock.warehouseId.value,
+            stock.lotId?.value ?? null,
+            stock.locationId?.value ?? null,
+          ),
           stock,
         );
       }
     },
-    get: (articleId, warehouseId, lotId = null) =>
-      stocks.get(key(articleId, warehouseId, lotId)) ?? null,
+    get: (articleId, warehouseId, lotId = null, locationId = null) =>
+      stocks.get(key(articleId, warehouseId, lotId, locationId)) ?? null,
     size: () => stocks.size,
     calls: () => stockCalls,
     snapshot: () => new Map(stocks),
@@ -164,6 +176,23 @@ function createMinimums(initial = []) {
   };
 }
 
+/**
+ * Doble del directorio de ubicaciones: guarda los pares almacen + ubicacion que conoce, asi una
+ * ubicacion de otro almacen es una que no esta. Registra cada consulta para poder contar viajes.
+ */
+function createLocations(known = ['WH-1|LOC-1', 'WH-1|LOC-2', 'WH-2|LOC-3']) {
+  const places = new Set(known);
+  const asked = [];
+
+  return {
+    existsIn: async (warehouseId, locationId) => {
+      asked.push(`${warehouseId.value}|${locationId.value}`);
+      return places.has(`${warehouseId.value}|${locationId.value}`);
+    },
+    asked: () => asked,
+  };
+}
+
 function minimum(articleId, warehouseId, value) {
   return new StockMinimum({ articleId, warehouseId, minimum: value });
 }
@@ -173,12 +202,14 @@ function deps(
   knownArticles = ['ART-1'],
   lotPolicy = 'none',
   initialMinimums = [],
+  knownLocations = undefined,
 ) {
   const ledger = createLedger(initialStocks);
   return {
     ...ledger,
     articles: createCatalog(knownArticles, lotPolicy),
     minimums: createMinimums(initialMinimums),
+    locations: createLocations(knownLocations),
   };
 }
 
@@ -189,6 +220,7 @@ function register(d, dto) {
       stocks: d.stocks,
       articles: d.articles,
       minimums: d.minimums,
+      locations: d.locations,
       unitOfWork: d.unitOfWork,
     },
     dto,
@@ -797,4 +829,164 @@ test('a transfer between two lots of one warehouse asks that pair once and alert
   assert.equal(result.alerts.length, 1);
   assert.equal(result.alerts[0].available.value, 13);
   assert.equal(result.alerts[0].minimum.value, 20);
+});
+
+test('an inbound movement with a location creates the stock of that location, not the one without location', async () => {
+  const d = deps([new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 4 })]);
+
+  const result = await register(d, { ...enteringDto, destinationLocationId: ' LOC-1 ' });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.stocks[0].locationId.value, 'LOC-1');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 4);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-1').quantity.value, 10);
+  assert.equal(d.stocks.size(), 2);
+});
+
+test('an outbound movement with a location decreases only that location', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', locationId: 'LOC-1', quantity: 7 }),
+  ]);
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    originLocationId: 'LOC-1',
+    destinationWarehouseId: null,
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-1').quantity.value, 3);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
+});
+
+test('a location without enough stock is rejected even when another location has stock', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 100 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', locationId: 'LOC-1', quantity: 3 }),
+  ]);
+
+  await assert.rejects(
+    register(d, {
+      ...enteringDto,
+      reason: 'sale',
+      originWarehouseId: 'WH-1',
+      originLocationId: 'LOC-1',
+      destinationWarehouseId: null,
+      quantity: 5,
+    }),
+    (error) =>
+      error instanceof StockError &&
+      error.name === 'InsufficientStockError' &&
+      error.message === 'insufficient stock: available 3, requested 5',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-1').quantity.value, 3);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 100);
+});
+
+test('a transfer between two locations of one warehouse reads once and writes once', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', locationId: 'LOC-1', quantity: 10 }),
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', locationId: 'LOC-2', quantity: 3 }),
+  ]);
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    originLocationId: 'LOC-1',
+    destinationWarehouseId: 'WH-1',
+    destinationLocationId: 'LOC-2',
+    quantity: 4,
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.movement.kind, 'transfer');
+  assert.deepEqual(d.stocks.calls(), { findMany: 1, saveMany: 1 });
+  assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-1').quantity.value, 6);
+  assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-2').quantity.value, 7);
+});
+
+test('a location of another warehouse is rejected before the transaction', async () => {
+  const d = deps([], undefined, 'none', [], ['WH-1|LOC-1']);
+
+  await assert.rejects(
+    register(d, { ...enteringDto, destinationWarehouseId: 'WH-2', destinationLocationId: 'LOC-1' }),
+    (error) =>
+      error instanceof MovementError &&
+      error.name === 'MovementLocationNotInWarehouseError' &&
+      error.message === 'the movement location LOC-1 does not belong to warehouse WH-2',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.size(), 0);
+  assert.equal(d.unitOfWork.depth(), 0);
+});
+
+test('an unknown location is rejected before the transaction and never touches the stock', async () => {
+  const d = deps([], undefined, 'none', [], []);
+  const refuse = () => {
+    throw new Error('the stock must not be touched for an unknown location');
+  };
+  const untouched = {
+    ...d,
+    stocks: { ...d.stocks, findMany: refuse, saveMany: refuse, findByArticle: refuse },
+  };
+
+  await assert.rejects(
+    register(untouched, { ...enteringDto, destinationLocationId: 'LOC-9' }),
+    (error) =>
+      error instanceof MovementError &&
+      error.name === 'MovementLocationNotInWarehouseError' &&
+      error.message === 'the movement location LOC-9 does not belong to warehouse WH-1',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.deepEqual(d.stocks.calls(), { findMany: 0, saveMany: 0 });
+  assert.equal(d.stocks.size(), 0);
+});
+
+test('the location directory is asked once per declared location, with the transaction closed', async () => {
+  const d = deps([
+    new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', locationId: 'LOC-1', quantity: 20 }),
+  ]);
+  const asked = [];
+  const locations = {
+    existsIn: async (warehouseId, locationId) => {
+      assert.equal(
+        d.unitOfWork.depth(),
+        0,
+        'the location directory is asked with the transaction closed',
+      );
+      asked.push(`${warehouseId.value}|${locationId.value}`);
+      return true;
+    },
+  };
+
+  await register(
+    { ...d, locations },
+    {
+      ...enteringDto,
+      reason: 'adjustment',
+      originWarehouseId: 'WH-1',
+      originLocationId: 'LOC-1',
+      destinationWarehouseId: 'WH-2',
+      destinationLocationId: 'LOC-2',
+    },
+  );
+
+  assert.deepEqual(asked, ['WH-1|LOC-1', 'WH-2|LOC-2']);
+});
+
+test('a movement without a location never asks the location directory', async () => {
+  const d = deps();
+
+  await register(d, enteringDto);
+
+  assert.deepEqual(d.locations.asked(), []);
 });

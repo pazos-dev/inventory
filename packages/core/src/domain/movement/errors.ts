@@ -73,4 +73,18 @@ export class MovementError extends DomainError {
   static unknownArticle(message = 'the movement article does not exist'): MovementError {
     return new MovementError(message, 'UnknownMovementArticleError');
   }
+
+  /**
+   * La ubicacion del efecto no pertenece al almacen del efecto.
+   *
+   * Cubre las dos caras de lo mismo: una ubicacion que no existe y una que existe en otro almacen.
+   * El directorio responde una sola pregunta —si esa ubicacion esta en ese almacen— y desde aca no
+   * hay forma de distinguir el motivo sin inventar una respuesta que el puerto no da.
+   */
+  static locationNotInWarehouse(locationId: string, warehouseId: string): MovementError {
+    return new MovementError(
+      `the movement location ${locationId} does not belong to warehouse ${warehouseId}`,
+      'MovementLocationNotInWarehouseError',
+    );
+  }
 }
