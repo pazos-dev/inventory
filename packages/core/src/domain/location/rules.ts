@@ -28,7 +28,13 @@ export class LocationRules {
       throw LocationError.tooManySegments(LocationRules.MAX_SEGMENTS);
     }
 
-    return Object.freeze(value.map((segment) => LocationRules.segment(segment)));
+    // Un `map` saltea los huecos de un arreglo disperso: el recorrido tiene que pasar por todos.
+    const segments: string[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      segments.push(LocationRules.segment(value[index]));
+    }
+
+    return Object.freeze(segments);
   }
 
   private static segment(value: unknown): string {

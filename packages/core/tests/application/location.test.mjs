@@ -137,30 +137,32 @@ test('creating an invalid location is rejected before writing', async () => {
   assert.equal(store.calls.insert, 0);
 });
 
-test('updating a location answers the location, and an unknown id answers null', async () => {
+test('updating a location changes its form and keeps the stored warehouse', async () => {
   const store = createStore([location('LOC-1', ['E', 'A', '3'])]);
 
-  const updated = await LocationCommands.update(store.writer, {
+  // El DTO de cambio ni siquiera puede nombrar un almacen: el almacen guardado se conserva.
+  const updated = await LocationCommands.update(store.reader, store.writer, {
     id: 'LOC-1',
-    warehouseId: 'WH-1',
     segments: ['E', 'A', '4'],
   });
-  const missing = await LocationCommands.update(store.writer, {
+  const missing = await LocationCommands.update(store.reader, store.writer, {
     id: 'LOC-9',
-    warehouseId: 'WH-1',
     segments: ['E', 'A', '9'],
   });
 
   assert.ok(updated instanceof Location);
   assert.equal(updated.code, 'E-A-4');
+  assert.equal(updated.warehouseId.value, 'WH-1');
   assert.equal(store.get('LOC-1').code, 'E-A-4');
+  assert.equal(store.get('LOC-1').warehouseId.value, 'WH-1');
   assert.equal(missing, null);
   assert.deepEqual(store.codes(), ['E-A-4']);
+  // Se lee para no mover el almacen, y el que no existe no llega a escribirse.
   assert.deepEqual(store.calls, {
-    findById: 0,
+    findById: 2,
     listByWarehouse: 0,
     insert: 0,
-    update: 2,
+    update: 1,
     delete: 0,
   });
 });

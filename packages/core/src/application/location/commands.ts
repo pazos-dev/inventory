@@ -1,5 +1,10 @@
-import { Location, LocationId, type CreateLocationDto } from '../../domain/location/index.js';
-import type { LocationWriter } from './ports.js';
+import {
+  Location,
+  LocationId,
+  type CreateLocationDto,
+  type UpdateLocationDto,
+} from '../../domain/location/index.js';
+import type { LocationReader, LocationWriter } from './ports.js';
 
 /** Repetir el alta no es un hecho nuevo: `idTaken` devuelve la ubicacion que ya estaba. */
 export type LocationCreation =
@@ -23,9 +28,27 @@ export class LocationCommands {
     return { status: 'created', location };
   }
 
-  /** La identidad no se cambia: el DTO de alta describe a la ubicacion completa. */
-  static async update(writer: LocationWriter, dto: CreateLocationDto): Promise<Location | null> {
-    const location = new Location(dto);
+  /**
+   * Cambia la forma, nunca el almacen: el DTO de cambio ni siquiera puede nombrar otro almacen.
+   *
+   * El almacen guardado se lee antes de escribir porque moverlo dejaria las existencias y los
+   * efectos apuntando al almacen viejo con el mismo id de ubicacion.
+   */
+  static async update(
+    reader: LocationReader,
+    writer: LocationWriter,
+    dto: UpdateLocationDto,
+  ): Promise<Location | null> {
+    const stored = await reader.findById(new LocationId(dto.id));
+    if (stored === null) {
+      return null;
+    }
+
+    const location = new Location({
+      id: stored.id.value,
+      warehouseId: stored.warehouseId.value,
+      segments: dto.segments,
+    });
 
     // El booleano dice si la ubicacion existia, no si cambio algo: repetir los mismos datos la devuelve.
     return (await writer.update(location)) ? location : null;

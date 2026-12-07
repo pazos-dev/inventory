@@ -9,3 +9,15 @@ export interface CreateLocationDto {
   readonly warehouseId: string;
   readonly segments: readonly string[];
 }
+
+/**
+ * Datos con los que se cambia una ubicacion.
+ *
+ * No lleva el almacen a proposito: moverla de almacen dejaria las existencias y los efectos de los
+ * movimientos apuntando al almacen viejo con el mismo id. El almacen es parte de lo que la ubicacion
+ * significa, no un campo editable.
+ */
+export interface UpdateLocationDto {
+  readonly id: string;
+  readonly segments: readonly string[];
+}

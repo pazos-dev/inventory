@@ -114,3 +114,12 @@ test('a location id compares by value and prints as text', () => {
   assert.equal(id.equals(new LocationId('LOC-2')), false);
   assert.equal(id.toString(), 'LOC-1');
 });
+
+test('a sparse segment list is rejected instead of skipping the empty hole', () => {
+  const sparse = ['E', , '3'];
+
+  assert.throws(
+    () => new Location({ id: 'LOC-1', warehouseId: 'WH-1', segments: sparse }),
+    (error) => error instanceof LocationError && error.name === 'EmptyLocationSegmentsError',
+  );
+});
