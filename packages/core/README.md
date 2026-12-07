@@ -17,9 +17,10 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | `Movement` | Implementada | Identidad propia, artículo, **motivo**, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado a la **misma identidad** —mismo almacén, mismo lote y misma ubicación— se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + ubicación + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote y la ubicación de cada lado los declara quien registra el hecho, y si el artículo se sigue por lote lo dice el catálogo. El **motivo** es obligatorio y acota las direcciones posibles; la **referencia** es opaca y opcional. |
 | `Stock` | Implementada | Identidad = artículo + almacén + lote + ubicación; la cantidad no la define. Lote y ubicación son opcionales y `null` es la existencia **sin** lote y la existencia **sin ubicar**: existencias válidas y distintas de las que sí lo tienen. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
 | `StockMinimum` | Implementada | Identidad = **artículo + almacén**, sin lote: el mínimo se mide contra el total del par. `minimum` es `Quantity | null`, `0` se normaliza a `null` y un mínimo negativo, fraccionario o `NaN` es `InvalidStockMinimumError`. Igualdad por identidad. |
+| `Reservation` | Implementada | Existencia **comprometida** para un **artículo + almacén**, con lote y ubicación opcionales (`null` es «cualquier lote» y «cualquier ubicación»). Cantidad positiva, referencia opaca obligatoria y `expiresAt: Date | null` como dato. Nace `active` y solo pasa a `consumed`, `released` o `expired`: **nunca vuelve a estar activa**. Igualdad por id. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
-`Movement` = movimiento, `Stock` = existencia, `Location` = ubicación.
+`Movement` = movimiento, `Stock` = existencia, `Location` = ubicación, `Reservation` = reserva.
 
 ### Ubicaciones físicas
 
@@ -167,6 +168,45 @@ La referencia es **opaca**: el core la recorta y la guarda, y no la interpreta n
 decidir nada. Ausente o `null` es «sin referencia» —no todo hecho tiene un documento detrás—;
 texto vacío o de sólo espacios es `InvalidMovementReferenceError`.
 
+### Reservas
+
+Una `Reservation` es existencia **comprometida**, todavía no consumida: alguien apartó unidades de un
+artículo en un almacén para un hecho posterior —una venta, una orden de trabajo—. Se reserva para un
+**par artículo + almacén**, porque es ahí donde se cuenta la existencia; el **lote y la ubicación son
+opcionales** y `null` significa «cualquier lote» y «cualquier ubicación». Cuál se toma es una decisión
+del consumo, no de la reserva, así que la reserva no elige lote ni ubicación.
+
+El **estado** cuenta una historia que no vuelve atrás:
+
+| Desde | Hacia |
+| --- | --- |
+| `active` | `consumed`, `released`, `expired` |
+
+Cualquier otra transición es `InvalidReservationTransitionError` y una reserva **nunca vuelve a estar
+activa**: consumida, liberada o vencida es un estado final. Las transiciones permitidas son **dato**
+(`RESERVATION_TRANSITIONS`, con `RESERVATION_STATUSES` como vocabulario) y la entidad las aplica en
+`withStatus(status)`, que devuelve una reserva nueva y no muta la actual. La reserva nace `active` y
+el estado no viaja en el DTO de alta; el estado guardado se rehidrata por el segundo parámetro del
+constructor, que no valida transiciones porque leer no es mover.
+
+El **vencimiento es dato, no temporizador**: `expiresAt: Date | null`, `null` es «no vence» y el core
+nunca lee el reloj. `reservation.isExpiredAt(now)` responde si la fecha ya llegó —el vencimiento es el
+límite, así que en `expiresAt` exacto ya venció— y quién barre las vencidas y las pasa a `expired` es
+quien llama. Una fecha que no es fecha es `InvalidReservationExpiresAtError`.
+
+La **referencia** es opaca (el id de una venta, de una orden de trabajo): se guarda recortada y no
+vacía, y el core no la interpreta. `ReservationReader.findByReference` agrupa por ella.
+
+**La disponible no la calcula el dominio.** Reservar más de lo disponible falla, y disponible es
+`existencia física del par − reservas activas del par`, atravesando lotes y ubicaciones, porque la
+reserva no los distingue. Ese cálculo necesita dos puertos, así que lo hace el caso de uso
+(`ReservationCommands.reserve`) y falla con `InsufficientAvailableStockError`, que lleva el par y los
+números. La regla del dominio es solo `cantidad positiva`: reservar `0` o menos no compromete nada.
+
+**Consumir una reserva dentro de un movimiento es la rebanada siguiente**: acá la reserva se crea, se
+libera y se consume como operación propia, pero `MovementCommands.register` todavía no la busca ni la
+consume, y las consultas de existencia todavía no descuentan lo reservado de lo disponible.
+
 ### Dónde termina el inventario
 
 El **artículo pertenece al motor de catálogo**, que es otro paquete: define su identidad, su SKU, su
@@ -198,7 +238,11 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 │                                UnknownMovementArticleError, MovementLocationNotInWarehouseError
 ├── StockError                 → InsufficientStockError, InvalidStockMinimumError
 ├── LotIdError                 → InvalidLotIdError
+├── ReservationError           → InvalidReservationIdError, InvalidReservationQuantityError,
+│                                InvalidReservationReferenceError, InvalidReservationExpiresAtError,
+│                                InvalidReservationStatusError, InvalidReservationTransitionError
 └── ApplicationError           casos de uso, también error de negocio
+    ├── InsufficientAvailableStockError → InsufficientAvailableStockError
     ├── LocationInUseError     → LocationInUseError
     ├── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
     └── StockRebuildError      → InconsistentStockHistoryError
@@ -287,6 +331,16 @@ después actuar.
   estado del dominio. Crear y rehidratar dejan de ser un conflicto: una existencia leída de la base
   conserva la fecha almacenada en vez de que el constructor la pise con la hora del request.
 - **Sin dinero en el core**: no hay costo, precio ni valuación; eso entra como kernel separado.
+- **La reserva es del par, no del lote**: se compromete existencia para un artículo en un almacén y
+  el lote y la ubicación son opcionales, con `null` como «cualquiera». Elegir cuál se toma es una
+  decisión del consumo, y una reserva que ya eligiera lote obligaría a repartirla cuando ese lote no
+  alcanza.
+- **El estado de una reserva es una historia que no vuelve**: `active` y tres estados finales, con
+  las transiciones como dato. La reserva nace activa y una consumida, liberada o vencida no se
+  reabre: si hace falta más existencia, es otra reserva.
+- **El vencimiento es dato, no temporizador**: el core no lee el reloj. `isExpiredAt(now)` responde
+  si la fecha ya llegó y quién barre las vencidas es quien llama, igual que `occurredAt` es del hecho
+  y no del request.
 
 ## Capa de aplicación
 
@@ -294,7 +348,7 @@ Un caso de uso orquesta: valida construyendo la entidad, resuelve lo que el domi
 —preguntar al catálogo, abrir una transacción, pedir una página— y escribe por los puertos. Nunca
 repite una regla del agregado.
 
-Hoy hay cinco conceptos con casos de uso, partidos por intención. `MovementCommands.register`
+Hoy hay seis conceptos con casos de uso, partidos por intención. `MovementCommands.register`
 registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
 donde el hecho del historial y la existencia que lo refleja se escriben juntos, y por eso el único
 que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
@@ -304,7 +358,8 @@ borrado, la consulta y el listado del almacén, el concepto sobre el que se apoy
 porque una ubicación solo existe dentro de uno, y el borrado consulta las existencias de la ubicación
 antes de escribir, porque una ubicación en uso no se borra.
 `StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
-un movimiento, nunca a mano. `StockMinimumCommands` y `StockMinimumQueries` son los comandos y las
+un movimiento, nunca a mano. `ReservationCommands` y `ReservationQueries` son las reservas
+(§Reservas): reservar, liberar y consumir, y las consultas por id y por referencia. `StockMinimumCommands` y `StockMinimumQueries` son los comandos y las
 consultas del mínimo por artículo + almacén (§Stock mínimo por artículo y almacén): `set` es un
 upsert, `remove` borra por el par y las consultas leen uno o muchos pares. `StockRebuild` no es un
 comando de negocio sino una operación de mantenimiento (§Reconstruir la existencia desde el
@@ -325,6 +380,8 @@ historial que ya existe, así que tampoco la edita a mano.
 | `LocationReader` | `findById(id)` y `listByWarehouse(warehouseId, query)`. Lectura de ubicaciones **por almacén**, que es el único ámbito donde existen: devuelve hasta `limit` ubicaciones en un orden estable y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `LocationWriter` | `insert(location)`, `update(location)` y `delete(id)`, con los mismos significados que el almacén: `insert` responde `inserted` o `idTaken` con la ubicación guardada, `update` si la ubicación **existe** —repetir los mismos datos sigue siendo una escritura— y `delete` si borró algo. |
 | `LocationDirectory` | `existsIn(warehouseId, locationId)`. La única pregunta que el registro del movimiento necesita del directorio de ubicaciones: si esa ubicación pertenece a ese almacén. Va **fuera** de la transacción porque la tabla de ubicaciones es de otro módulo, y una ubicación de otro almacén es, para este puerto, una ubicación que no está. |
+| `ReservationReader` | `findById(id)`, `findActiveFor(pairs)` y `findByReference(reference)`. Lectura de reservas: `findActiveFor` devuelve **solo las activas** de esos pares `StockPair`, de cualquier lote, ubicación y referencia, en **una sola** llamada, porque las consumidas, liberadas y vencidas ya no comprometen existencia; `findByReference` devuelve **todas** las reservas de esa referencia, en cualquier estado y sin orden garantizado. |
+| `ReservationWriter` | `insert(reservation)` responde `inserted` o `idTaken` con la reserva guardada, y `updateStatus(id, status)` responde si **había** una reserva con ese id —no si cambió algo—, porque la transición ya la validó el agregado. |
 | `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
 
 El movimiento inyecta los seis juntos —historial, existencias, catálogo, mínimos, ubicaciones y
@@ -499,6 +556,30 @@ hasta ahí —datos corruptos, no un saldo negativo válido—, falla con `Incon
 no escribe nada; el error lleva el `movementId` del movimiento que rompió la historia y conserva como
 `cause` el `InsufficientStockError` del dominio.
 
+### Reservas: comandos y consultas
+
+`ReservationCommands` crea, libera y consume reservas; `ReservationQueries` las lee. Cada caso de uso
+recibe solo el puerto que necesita, así que una consulta no puede escribir.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `ReservationCommands.reserve` | `(stocks, reservations, writer, dto)` | 1 (`findByPairs`), 1 (`findActiveFor`) y 1 (`insert`) | La reserva guardada. Un DTO inválido falla como error de dominio antes de tocar un puerto, y una cantidad que no entra en la disponible falla con `InsufficientAvailableStockError` sin escribir. |
+| `ReservationCommands.release` | `(reservations, writer, id)` | 1 (`findById`) y 1 (`updateStatus`) | `true` si había una reserva con ese id. Una reserva que no está activa falla con `InvalidReservationTransitionError` sin escribir. |
+| `ReservationCommands.consume` | `(reservations, writer, id)` | 1 (`findById`) y 1 (`updateStatus`) | Igual que `release`, hacia `consumed`. |
+| `ReservationQueries.get` | `(reader, id)` | 1 (`findById`) | La reserva o `null`. |
+| `ReservationQueries.listByReference` | `(reader, reference)` | 1 (`findByReference`) | Todas las reservas de esa referencia, en cualquier estado. La referencia se recorta y un texto en blanco falla. |
+
+**Cómo se cuenta lo ya reservado.** `reserve` construye la entidad primero —los ids, la cantidad, la
+referencia y el vencimiento se validan antes de cualquier puerto— y después hace **dos lecturas, en
+este orden**: una `findByPairs` con el par para sumar la **existencia física** de todos sus lotes y
+ubicaciones, y una `findActiveFor` con ese mismo par para sumar lo que las **reservas activas** ya
+comprometieron, de cualquier referencia. La disponible es la resta de las dos sumas y no se recorta:
+si las reservas activas superan la existencia física, la disponible queda negativa y cualquier alta
+falla hasta que se libere o consuma algo. La escritura ocurre recién cuando la cantidad pedida entra
+en la disponible, así que un rechazo no deja nada escrito. Las dos lecturas no son una foto única:
+entre una y otra puede entrar otra reserva, y cerrar esa ventana es del adaptador —índice, bloqueo o
+transacción—, no del caso de uso.
+
 ### Fuera de esta capa (por ahora)
 
 - **Alta, búsqueda y edición del artículo**: son del motor de catálogo. El inventario recibe la
@@ -532,7 +613,10 @@ con un artículo de cada política— porque el puerto solo pregunta y el catál
 directorio de ubicaciones recibe `seedLocations` con el mismo sentido que el lector de ubicaciones —dos
 ubicaciones de un almacén y una de otro—, y el escritor de mínimos recibe un arnés `createHarness` que
 devuelve `{ writer, reader }` sobre el mismo guardado: `save` y `remove` se comprueban leyendo por el
-puerto de lectura.
+puerto de lectura. El lector de reservas recibe `seedReservations` con el mismo sentido que las
+existencias —la suite arma su propio sembrado, con reservas de varios estados y de dos pares—, y el
+escritor de reservas recibe otro `createHarness` que devuelve `{ writer, reader }` sobre el mismo
+guardado: el estado que escribe `updateStatus` se comprueba leyendo por el puerto de lectura.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';
@@ -568,6 +652,9 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 ## Pendiente
 
+- Consumir reservas al registrar un movimiento: `MovementCommands.register` todavía no busca ni
+  consume la reserva de la referencia, y las consultas de existencia todavía no descuentan lo
+  reservado de lo disponible. Son las dos rebanadas siguientes (§Reservas).
 - Listado paginado de existencias: la consulta por par devuelve lo que hay, sin paginar ni prometer
   orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice

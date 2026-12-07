@@ -8,6 +8,8 @@ import {
   locationWriterContract,
   movementReaderContract,
   movementWriterContract,
+  reservationReaderContract,
+  reservationWriterContract,
   stockMinimumReaderContract,
   stockMinimumWriterContract,
   stockReaderContract,
@@ -207,6 +209,57 @@ function createWarehouseReader(seed) {
   };
 }
 
+/**
+ * Reservas en memoria: el estado se cambia guardando la instancia nueva que devuelve `withStatus`,
+ * porque la reserva es inmutable.
+ */
+function createReservationStore() {
+  const reservations = new Map();
+
+  return {
+    findById: async (id) => reservations.get(id.value) ?? null,
+    findActiveFor: async (pairs) =>
+      [...reservations.values()].filter(
+        (reservation) =>
+          reservation.status === 'active' &&
+          pairs.some(
+            (pair) =>
+              reservation.articleId.value === pair.articleId.value &&
+              reservation.warehouseId.value === pair.warehouseId.value,
+          ),
+      ),
+    findByReference: async (reference) =>
+      [...reservations.values()].filter(
+        (reservation) => reservation.reference === reference,
+      ),
+    insert: async (reservation) => {
+      const stored = reservations.get(reservation.id.value);
+      if (stored !== undefined) {
+        return { status: 'idTaken', reservation: stored };
+      }
+
+      reservations.set(reservation.id.value, reservation);
+      return { status: 'inserted' };
+    },
+    updateStatus: async (id, status) => {
+      const stored = reservations.get(id.value);
+      if (stored === undefined) {
+        return false;
+      }
+
+      reservations.set(id.value, stored.withStatus(status));
+      return true;
+    },
+  };
+}
+
+/** Escritor y lector sobre el mismo guardado: el estado escrito se lee por el puerto de lectura. */
+function createReservationHarness() {
+  const reservations = createReservationStore();
+
+  return { writer: reservations, reader: reservations };
+}
+
 /** Lector y escritor de ubicaciones sobre el mismo mapa: el sembrado se lee por el puerto de lectura. */
 function createLocationStore() {
   const locations = new Map();
@@ -310,6 +363,17 @@ warehouseReaderContract({
   seed: warehouseSeed,
 });
 
+reservationWriterContract({ createHarness: createReservationHarness });
+
+reservationReaderContract({
+  createReader: createReservationStore,
+  seedReservations: async (reader, reservations) => {
+    for (const reservation of reservations) {
+      await reader.insert(reservation);
+    }
+  },
+});
+
 locationWriterContract({ createWriter: () => createLocationStore() });
 
 locationDirectoryContract({
@@ -328,7 +392,7 @@ locationReaderContract({
 
 unitOfWorkContract({ createUnitOfWork, requests: () => unitOfWorkRequests });
 
-test('the contracts subpath exposes exactly the thirteen suites', async () => {
+test('the contracts subpath exposes exactly the fifteen suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');
 
   assert.deepEqual(Object.keys(contracts).sort(), [
@@ -338,6 +402,8 @@ test('the contracts subpath exposes exactly the thirteen suites', async () => {
     'locationWriterContract',
     'movementReaderContract',
     'movementWriterContract',
+    'reservationReaderContract',
+    'reservationWriterContract',
     'stockMinimumReaderContract',
     'stockMinimumWriterContract',
     'stockReaderContract',
