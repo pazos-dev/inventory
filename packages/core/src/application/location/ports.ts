@@ -11,6 +11,9 @@ export interface LocationReader {
    * `hasMore`. El almacen es parte de la consulta porque la ubicacion solo existe dentro de uno.
    */
   listByWarehouse(warehouseId: WarehouseId, query: PageQuery): Promise<readonly Location[]>;
+
+  /** Si el almacen tiene alguna ubicacion: el borrado del almacen pregunta por el almacen entero. */
+  existsInWarehouse(warehouseId: WarehouseId): Promise<boolean>;
 }
 
 /**

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   ArticleId,
+  ArticleIdError,
   InsufficientAvailableStockError,
   Movement,
   MovementCommands,
@@ -61,6 +62,8 @@ function createLedger(initial = []) {
   let stockCalls = { findMany: 0, findByArticle: 0, findByPairs: 0, saveMany: 0 };
   let readPairs = [];
   let asked = null;
+  let articleAsked = null;
+  let referenceAsked = null;
 
   const stockStore = {
     findMany: async (keys) => {
@@ -94,6 +97,9 @@ function createLedger(initial = []) {
         ),
       );
     },
+    // El registro no pregunta por el almacen entero: el doble lo ofrece porque el puerto lo exige.
+    existsInWarehouse: async (warehouseId) =>
+      [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
     saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
       stockCalls.saveMany += 1;
@@ -139,6 +145,16 @@ function createLedger(initial = []) {
       asked = query;
       return [...movements.values()].slice(query.offset, query.offset + query.limit);
     },
+    findByReference: async (reference) => {
+      referenceAsked = reference;
+      return [...movements.values()].filter((movement) => movement.reference === reference);
+    },
+    findByArticle: async (articleId, query) => {
+      articleAsked = query;
+      return [...movements.values()]
+        .filter((movement) => movement.articleId.equals(articleId))
+        .slice(query.offset, query.offset + query.limit);
+    },
     get: (id) => movements.get(id),
     size: () => movements.size,
     snapshot: () => new Map(movements),
@@ -147,6 +163,8 @@ function createLedger(initial = []) {
     },
     calls: () => calls,
     asked: () => asked,
+    articleAsked: () => articleAsked,
+    referenceAsked: () => referenceAsked,
   };
 
   const unitOfWork = {
@@ -754,6 +772,87 @@ test('listing movements returns a page and reports whether more remain', async (
     ['MOV-3'],
   );
   assert.equal(second.hasMore, false);
+});
+
+/** Lector que falla si lo tocan: la entrada se valida antes de pedirle algo al puerto. */
+function createForbiddenReader() {
+  const refuse = () => {
+    throw new Error('the reader must not be asked with invalid input');
+  };
+
+  return { findById: refuse, list: refuse, findByReference: refuse, findByArticle: refuse };
+}
+
+test('querying movements by reference returns every reason of that reference and nothing else', async () => {
+  const d = deps();
+  await register(d, { ...enteringDto, id: 'MOV-1', reference: ' SALE-9 ' });
+  await register(d, { ...enteringDto, id: 'MOV-2', reason: 'return', reference: 'SALE-9' });
+  await register(d, { ...enteringDto, id: 'MOV-3', reference: 'OTHER-1' });
+
+  const found = await MovementQueries.byReference(d.movements, '  SALE-9  ');
+
+  assert.deepEqual(
+    found.map((movement) => movement.id.value).sort(),
+    ['MOV-1', 'MOV-2'],
+  );
+  // La referencia se recorta antes del puerto: buscar con espacios es buscar la misma.
+  assert.equal(d.movements.referenceAsked(), 'SALE-9');
+});
+
+test('querying movements by an unknown reference returns an empty list', async () => {
+  const d = deps();
+  await register(d, { ...enteringDto, reference: 'SALE-9' });
+
+  const found = await MovementQueries.byReference(d.movements, 'NOPE-1');
+
+  assert.deepEqual(found, []);
+  assert.equal(d.movements.referenceAsked(), 'NOPE-1');
+});
+
+test('querying movements by a blank reference fails before the port', async () => {
+  await assert.rejects(
+    () => MovementQueries.byReference(createForbiddenReader(), '   '),
+    (error) =>
+      error instanceof MovementError &&
+      error.name === 'InvalidMovementReferenceError' &&
+      error.message === 'movement reference must be a non-empty string or null',
+  );
+});
+
+test('querying movements by article returns a page with the limit + 1 probe', async () => {
+  const d = deps([], ['ART-1', 'ART-2']);
+  await register(d, { ...enteringDto, id: 'MOV-1' });
+  await register(d, { ...enteringDto, id: 'MOV-2' });
+  await register(d, { ...enteringDto, id: 'MOV-3' });
+  await register(d, { ...enteringDto, id: 'MOV-4', articleId: 'ART-2' });
+
+  const first = await MovementQueries.byArticle(d.movements, ' ART-1 ', { limit: 2, offset: 0 });
+
+  assert.deepEqual(
+    first.items.map((movement) => movement.id.value),
+    ['MOV-1', 'MOV-2'],
+  );
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(d.movements.articleAsked(), { limit: 3, offset: 0 });
+  assert.ok(first.items.every((movement) => movement.articleId.value === 'ART-1'));
+
+  const second = await MovementQueries.byArticle(d.movements, 'ART-1', { limit: 2, offset: 2 });
+
+  assert.deepEqual(
+    second.items.map((movement) => movement.id.value),
+    ['MOV-3'],
+  );
+  assert.equal(second.hasMore, false);
+});
+
+test('querying movements by article with an invalid id fails before the port', async () => {
+  await assert.rejects(
+    () => MovementQueries.byArticle(createForbiddenReader(), '  ', { limit: 2, offset: 0 }),
+    (error) =>
+      error instanceof ArticleIdError &&
+      error.name === 'InvalidArticleIdError' &&
+      error.message === 'article id must be a non-empty string',
+  );
 });
 
 test('a transfer between two lots of one warehouse moves only those stocks', async () => {

@@ -32,6 +32,8 @@ function createStore(initial = []) {
         .filter((location) => location.warehouseId.value === warehouseId.value)
         .slice(query.offset, query.offset + query.limit);
     },
+    existsInWarehouse: async (warehouseId) =>
+      [...items.values()].some((location) => location.warehouseId.value === warehouseId.value),
   };
 
   const writer = {
@@ -95,6 +97,7 @@ function createStocks(held = []) {
           ]
         : [];
     },
+    existsInWarehouse: async (warehouseId) => located.size > 0 && warehouseId.value === 'WH-1',
     calls,
   };
 }

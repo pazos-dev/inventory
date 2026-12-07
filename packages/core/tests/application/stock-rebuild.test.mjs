@@ -79,6 +79,12 @@ function createHistory(seed, { isTransactionOpen = () => true } = {}) {
       reads.push({ limit: query.limit, offset: query.offset });
       return ordered.slice(query.offset, query.offset + query.limit);
     },
+    findByReference: async (reference) =>
+      ordered.filter((item) => item.reference === reference),
+    findByArticle: async (articleId, query) =>
+      ordered
+        .filter((item) => item.articleId.equals(articleId))
+        .slice(query.offset, query.offset + query.limit),
     reads: () => reads,
     readsOutsideTransaction: () => outside.count,
   };
@@ -124,6 +130,8 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
             item.articleId.equals(pair.articleId) && item.warehouseId.equals(pair.warehouseId),
         ),
       ),
+    existsInWarehouse: async (warehouseId) =>
+      [...stored.values()].some((item) => item.warehouseId.equals(warehouseId)),
     saveMany: async (batch) => {
       calls.saveMany += 1;
       if (refuseWrite) {
@@ -557,6 +565,12 @@ function createLedger() {
     findById: async (id) => movements.get(id.value) ?? null,
     list: async (query) =>
       [...movements.values()].slice(query.offset, query.offset + query.limit),
+    findByReference: async (reference) =>
+      [...movements.values()].filter((item) => item.reference === reference),
+    findByArticle: async (articleId, query) =>
+      [...movements.values()]
+        .filter((item) => item.articleId.equals(articleId))
+        .slice(query.offset, query.offset + query.limit),
   };
 
   const stockStore = {
@@ -585,6 +599,8 @@ function createLedger() {
             item.articleId.equals(pair.articleId) && item.warehouseId.equals(pair.warehouseId),
         ),
       ),
+    existsInWarehouse: async (warehouseId) =>
+      [...stocks.values()].some((item) => item.warehouseId.equals(warehouseId)),
     saveMany: async (batch) => {
       for (const item of batch) {
         stocks.set(stockKey(item), item);

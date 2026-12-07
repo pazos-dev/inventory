@@ -20,6 +20,7 @@ export interface LocationReaderContractFactory {
 
 const first = new WarehouseId('WH-1');
 const second = new WarehouseId('WH-2');
+const empty = new WarehouseId('WH-3');
 
 function location(id: string, warehouseId: WarehouseId, segments: readonly string[]): Location {
   return new Location({ id, warehouseId: warehouseId.value, segments });
@@ -87,6 +88,14 @@ export function locationReaderContract({
     const found = await reader.findById(location('LOC-UNKNOWN', first, ['E', 'A', '9']).id);
 
     equal(found, null);
+  });
+
+  test('location reader answers whether a warehouse has any location', async () => {
+    const reader = await createReader();
+    await seed(reader, [location('LOC-1', first, ['E', 'A', '3'])]);
+
+    equal(await reader.existsInWarehouse(first), true);
+    equal(await reader.existsInWarehouse(empty), false);
   });
 
   test('location reader lists at most the requested limit and skips the offset', async () => {

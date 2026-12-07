@@ -43,6 +43,23 @@ export interface MovementReader {
    * y recorta.
    */
   list(query: PageQuery): Promise<readonly Movement[]>;
+
+  /**
+   * Todos los movimientos que llevan esa referencia, en cualquier motivo y sin orden garantizado.
+   *
+   * La referencia llega ya recortada y no vacia: el caso de uso la construye antes del puerto, y una
+   * referencia en blanco no es una que pueda existir.
+   */
+  findByReference(reference: string): Promise<readonly Movement[]>;
+
+  /**
+   * Hasta `limit` movimientos del articulo, saltando `offset`.
+   *
+   * El orden es estable entre llamadas —dos paginas consecutivas componen la misma secuencia que una
+   * sola— para que el `offset` signifique lo mismo en cada viaje; el caso de uso pide `limit + 1` y
+   * recorta.
+   */
+  findByArticle(articleId: ArticleId, query: PageQuery): Promise<readonly Movement[]>;
 }
 
 /** La repeticion la resuelve el adaptador con un indice unico, no una lectura previa. */

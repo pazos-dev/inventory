@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { PageQuery } from '../application/shared/index.js';
 import type { MovementReader } from '../application/movement/index.js';
+import { ArticleId } from '../domain/shared/index.js';
 import { Movement } from '../domain/movement/index.js';
 
 /**
@@ -29,6 +30,35 @@ function sampleMovement(id: string, quantity: number, occurredAt: Date = JANUARY
     destinationLocationId: 'LOC-1',
     quantity,
     occurredAt,
+  });
+}
+
+/**
+ * Movimiento con referencia y motivo elegidos: los casos de lectura por referencia necesitan varios
+ * motivos y una referencia que otro movimiento no lleva.
+ */
+function referencedMovement(
+  id: string,
+  options: {
+    readonly reason?: string;
+    readonly reference?: string | null;
+    readonly articleId?: string;
+    readonly direction?: 'in' | 'out';
+  } = {},
+): Movement {
+  const direction = options.direction ?? 'in';
+
+  return new Movement({
+    id,
+    articleId: options.articleId ?? 'ART-1',
+    reason: options.reason ?? 'purchase',
+    reference: options.reference ?? null,
+    originWarehouseId: direction === 'out' ? 'WH-1' : null,
+    originLocationId: direction === 'out' ? 'LOC-1' : null,
+    destinationWarehouseId: direction === 'in' ? 'WH-1' : null,
+    destinationLocationId: direction === 'in' ? 'LOC-1' : null,
+    quantity: 1,
+    occurredAt: JANUARY,
   });
 }
 
@@ -142,5 +172,42 @@ export function movementReaderContract({ createReader, seed }: MovementReaderCon
     const thirdPage = await reader.list(page(2, 4));
 
     equal([...firstPage, ...secondPage, ...thirdPage].map((m) => m.id.value).join('|'), sequence);
+  });
+
+  test('movement reader returns every reason of a reference and nothing of another', async () => {
+    const reader = await createReader([
+      referencedMovement('MOV-PURCHASE', { reference: 'SALE-9' }),
+      referencedMovement('MOV-RETURN', { reason: 'return', reference: 'SALE-9' }),
+      referencedMovement('MOV-SALE', { reason: 'sale', reference: 'SALE-9', direction: 'out' }),
+      referencedMovement('MOV-OTHER', { reference: 'OTHER-1' }),
+      referencedMovement('MOV-UNREFERENCED'),
+    ]);
+
+    const found = await reader.findByReference('SALE-9');
+    const unknown = await reader.findByReference('NOPE-1');
+
+    equal(ids(found).join('|'), ['MOV-PURCHASE', 'MOV-RETURN', 'MOV-SALE'].join('|'));
+    equal(unknown.length, 0);
+  });
+
+  test('movement reader pages the movements of an article and keeps another article out', async () => {
+    const reader = await createReader([
+      referencedMovement('MOV-A'),
+      referencedMovement('MOV-B'),
+      referencedMovement('MOV-C'),
+      referencedMovement('MOV-OTHER', { articleId: 'ART-2' }),
+    ]);
+    const article = new ArticleId('ART-1');
+
+    const head = await reader.findByArticle(article, page(2, 0));
+    const tail = await reader.findByArticle(article, page(2, 2));
+    const onlyOther = await reader.findByArticle(new ArticleId('ART-2'), page(10, 0));
+
+    equal(head.length, 2);
+    equal(tail.length, 1);
+    equal(new Set(ids([...head, ...tail])).size, 3);
+    ok([...head, ...tail].every((movement) => movement.articleId.value === article.value));
+    equal(onlyOther.length, 1);
+    equal(onlyOther[0]?.id.value, 'MOV-OTHER');
   });
 }

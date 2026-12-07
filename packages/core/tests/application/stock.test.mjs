@@ -70,6 +70,8 @@ function createStore(initial = []) {
             item.articleId.equals(pair.articleId) && item.warehouseId.equals(pair.warehouseId),
         ),
       ),
+    existsInWarehouse: async (warehouseId) =>
+      [...stocks.values()].some((item) => item.warehouseId.equals(warehouseId)),
   };
 
   const repository = {
@@ -91,7 +93,7 @@ function createForbiddenReader() {
     throw new Error('the reader must not be asked with an invalid identity');
   };
 
-  return { findMany: refuse, findByArticle: refuse, findByPairs: refuse };
+  return { findMany: refuse, findByArticle: refuse, findByPairs: refuse, existsInWarehouse: refuse };
 }
 
 function seededStore() {

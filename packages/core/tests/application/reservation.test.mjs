@@ -56,6 +56,8 @@ function createStockReader(initial = []) {
           ),
         );
       },
+      existsInWarehouse: async (warehouseId) =>
+        stocks.some((stock) => stock.warehouseId.value === warehouseId.value),
     },
     calls,
   };

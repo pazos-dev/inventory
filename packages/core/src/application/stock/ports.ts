@@ -78,6 +78,14 @@ export interface StockReader {
    * quien pregunta —el borrado de la ubicacion— no sabe que articulos la ocupan.
    */
   findByLocation(locationId: LocationId): Promise<readonly Stock[]>;
+
+  /**
+   * Si el almacen guarda alguna existencia, sea cual sea el articulo, el lote o la ubicacion.
+   *
+   * Es la pregunta del borrado del almacen: quien borra no sabe que articulos lo ocupan, asi que
+   * pregunta por el almacen entero y no por articulo ni por ubicacion.
+   */
+  existsInWarehouse(warehouseId: WarehouseId): Promise<boolean>;
 }
 
 /**

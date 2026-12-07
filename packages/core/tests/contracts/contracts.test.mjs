@@ -71,6 +71,12 @@ function createMovementReader(seed) {
   return {
     findById: async (id) => movements.get(id.value) ?? null,
     list: async (query) => ordered.slice(query.offset, query.offset + query.limit),
+    findByReference: async (reference) =>
+      ordered.filter((movement) => movement.reference === reference),
+    findByArticle: async (articleId, query) =>
+      ordered
+        .filter((movement) => movement.articleId.equals(articleId))
+        .slice(query.offset, query.offset + query.limit),
   };
 }
 
@@ -133,6 +139,8 @@ function createStockRepository(initial = []) {
             stock.warehouseId.value === pair.warehouseId.value,
         ),
       ),
+    existsInWarehouse: async (warehouseId) =>
+      [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
     saveMany: write,
     replaceAll: async (batch) => {
       stocks.clear();
@@ -270,6 +278,10 @@ function createLocationStore() {
       [...locations.values()]
         .filter((location) => location.warehouseId.value === warehouseId.value)
         .slice(query.offset, query.offset + query.limit),
+    existsInWarehouse: async (warehouseId) =>
+      [...locations.values()].some(
+        (location) => location.warehouseId.value === warehouseId.value,
+      ),
     insert: async (location) => {
       const stored = locations.get(location.id.value);
       if (stored !== undefined) {

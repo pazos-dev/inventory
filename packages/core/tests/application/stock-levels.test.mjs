@@ -53,6 +53,8 @@ function createStockReader(initial = []) {
           ),
         );
       },
+      existsInWarehouse: async (warehouseId) =>
+        stocks.some((item) => item.warehouseId.value === warehouseId.value),
     },
     calls,
     asked: () => asked,
@@ -93,7 +95,7 @@ function forbiddenReader(kind) {
   };
 
   return {
-    stocks: { findByPairs: refuse },
+    stocks: { findByPairs: refuse, existsInWarehouse: refuse },
     reservations: { findActiveFor: refuse },
   };
 }

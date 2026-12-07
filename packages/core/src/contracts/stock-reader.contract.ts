@@ -302,6 +302,15 @@ export function stockReaderContract({
     equal(empty.length, 0);
   });
 
+  test('stock reader answers whether a warehouse has any stock at all', async () => {
+    const reader = await createReader();
+    await seed(reader, [stock(article, first, null, 0)]);
+
+    // Una existencia en cero sigue siendo un registro del almacen: bloquea su borrado.
+    equal(await reader.existsInWarehouse(first), true);
+    equal(await reader.existsInWarehouse(unknown), false);
+  });
+
   test('stock reader returns only the stocks that exist', async () => {
     const reader = await createReader();
     await seed(reader, [stock(article, first, null, 5), stock(otherArticle, first, null, 7)]);
