@@ -494,6 +494,9 @@ test('rebuilding the history after registering the movements reproduces the stor
 
   // La reconstruccion no depende de los minimos: este registro no declara ninguno.
   const minimums = { findMany: async () => [] };
+  // Estos casos no reservan nada: el registro consulta las activas y no consume ninguna.
+  const reservations = { findActiveFor: async () => [] };
+  const reservationWriter = { updateStatus: async () => false };
 
   for (const dto of [inbound, outbound, older, transfer, withLot]) {
     await MovementCommands.register(
@@ -502,6 +505,8 @@ test('rebuilding the history after registering the movements reproduces the stor
         stocks: ledger.stocks,
         articles,
         minimums,
+        reservations,
+        reservationWriter,
         locations: { existsIn: async () => true },
         unitOfWork: ledger.unitOfWork,
       },
@@ -699,6 +704,8 @@ test('rebuilding after registering located movements reproduces the stored stock
   const ledger = createLedger();
   const articles = { describe: async () => ({ exists: true, lotPolicy: 'none' }) };
   const minimums = { findMany: async () => [] };
+  const reservations = { findActiveFor: async () => [] };
+  const reservationWriter = { updateStatus: async () => false };
   const locations = { existsIn: async () => true };
 
   for (const dto of [inbound, moved]) {
@@ -708,6 +715,8 @@ test('rebuilding after registering located movements reproduces the stored stock
         stocks: ledger.stocks,
         articles,
         minimums,
+        reservations,
+        reservationWriter,
         locations,
         unitOfWork: ledger.unitOfWork,
       },

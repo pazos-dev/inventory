@@ -1,7 +1,7 @@
 import type { LotPolicy, Movement, MovementId } from '../../domain/movement/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import type { LocationDirectory } from '../location/index.js';
-import type { ReservationReader } from '../reservation/index.js';
+import type { ReservationReader, ReservationWriter } from '../reservation/index.js';
 import type { PageQuery } from '../shared/index.js';
 import type { StockMinimumReader, StockRepository } from '../stock/index.js';
 
@@ -67,10 +67,17 @@ export interface MovementDependencies {
   readonly articles: ArticleCatalog;
   readonly minimums: StockMinimumReader;
   /**
-   * Las reservas activas del par: el minimo se mide contra lo disponible —fisico menos reservado— y
-   * no contra el total fisico, porque un almacen lleno de existencia comprometida igual se repone.
+   * Las reservas activas de los pares del movimiento, en una sola lectura: la de la referencia es la
+   * que el hecho consume y las demas son lo que una salida no puede tocar —la disponible es fisico
+   * menos reservado—. El minimo tambien se mide contra esa disponible y no contra el total fisico,
+   * porque un almacen lleno de existencia comprometida igual se repone.
    */
   readonly reservations: ReservationReader;
+  /**
+   * Consumir la reserva que el hecho salda: la salida y el cambio de estado son un solo hecho, asi
+   * que van en la misma unidad de trabajo y el registro necesita escribir, no solo leer.
+   */
+  readonly reservationWriter: ReservationWriter;
   /**
    * Si la ubicacion de un efecto pertenece a su almacen: el registro pregunta antes de la
    * transaccion, porque la tabla de ubicaciones es de otro modulo.

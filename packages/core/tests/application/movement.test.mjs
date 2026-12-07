@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   ArticleId,
+  InsufficientAvailableStockError,
   Movement,
   MovementCommands,
   MovementError,
@@ -195,23 +196,25 @@ function createMinimums(initial = []) {
 }
 
 /**
- * Doble del lector de reservas: solo las activas de esos pares. Cuenta las lecturas y guarda la
- * ultima peticion, porque el aviso tiene que preguntar una sola vez por todos los pares que toca.
+ * Doble del lector y del escritor de reservas: comparten el guardado, asi lo que consume el
+ * movimiento lo ve despues la lectura. Cuenta las lecturas y las escrituras por separado, porque el
+ * registro tiene que preguntar una sola vez por todos los pares que toca y escribir una sola vez.
  */
 function createReservations(initial = []) {
-  const reservations = [...initial];
+  const reservations = new Map(initial.map((reservation) => [reservation.id.value, reservation]));
   const calls = { findById: 0, findActiveFor: 0, findByReference: 0 };
+  const writes = { insert: 0, updateStatus: 0 };
   let asked = [];
 
-  return {
+  const reader = {
     findById: async (id) => {
       calls.findById += 1;
-      return reservations.find((reservation) => reservation.id.value === id.value) ?? null;
+      return reservations.get(id.value) ?? null;
     },
     findActiveFor: async (pairs) => {
       calls.findActiveFor += 1;
       asked = pairs;
-      return reservations.filter(
+      return [...reservations.values()].filter(
         (reservation) =>
           reservation.status === 'active' &&
           pairs.some(
@@ -223,10 +226,46 @@ function createReservations(initial = []) {
     },
     findByReference: async (reference) => {
       calls.findByReference += 1;
-      return reservations.filter((reservation) => reservation.reference === reference);
+      return [...reservations.values()].filter(
+        (reservation) => reservation.reference === reference,
+      );
     },
+  };
+
+  const writer = {
+    insert: async (reservation) => {
+      writes.insert += 1;
+      const stored = reservations.get(reservation.id.value);
+
+      if (stored !== undefined) {
+        return { status: 'idTaken', reservation: stored };
+      }
+
+      reservations.set(reservation.id.value, reservation);
+      return { status: 'inserted' };
+    },
+    updateStatus: async (id, status) => {
+      writes.updateStatus += 1;
+      const stored = reservations.get(id.value);
+
+      if (stored === undefined) {
+        return false;
+      }
+
+      reservations.set(id.value, stored.withStatus(status));
+      return true;
+    },
+  };
+
+  return {
+    ...reader,
+    writer,
     calls: () => calls,
+    writes: () => writes,
     asked: () => asked,
+    get: (id) => reservations.get(id) ?? null,
+    active: () =>
+      [...reservations.values()].filter((reservation) => reservation.status === 'active'),
   };
 }
 
@@ -296,6 +335,7 @@ function register(d, dto) {
       articles: d.articles,
       minimums: d.minimums,
       reservations: d.reservations,
+      reservationWriter: d.reservations.writer,
       locations: d.locations,
       unitOfWork: d.unitOfWork,
     },
@@ -368,9 +408,9 @@ test('a transfer reads the stocks once and writes them once', async () => {
   });
 
   assert.deepEqual(d.stocks.calls(), {
-    findMany: 1,
+    findMany: 0,
     findByArticle: 0,
-    findByPairs: 0,
+    findByPairs: 1,
     saveMany: 1,
   });
 });
@@ -387,13 +427,15 @@ test('a movement without enough stock is rejected and stores nothing', async () 
       quantity: 5,
     }),
     (error) =>
-      error instanceof StockError &&
-      error.name === 'InsufficientStockError' &&
-      error.message === 'insufficient stock: available 3, requested 5',
+      error instanceof InsufficientAvailableStockError &&
+      error.name === 'InsufficientAvailableStockError' &&
+      error.available === 3 &&
+      error.requested === 5,
   );
 
   assert.equal(d.movements.size(), 0);
   assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 3);
+  assert.equal(d.stocks.calls().saveMany, 0);
 });
 
 test('an inbound movement with a lot creates the stock of that lot, not the one without lot', async () => {
@@ -540,9 +582,9 @@ test('a transfer with lots reads once and writes once', async () => {
 
   assert.equal(result.status, 'recorded');
   assert.deepEqual(d.stocks.calls(), {
-    findMany: 1,
+    findMany: 0,
     findByArticle: 0,
-    findByPairs: 0,
+    findByPairs: 1,
     saveMany: 1,
   });
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
@@ -737,9 +779,9 @@ test('a transfer between two lots of one warehouse moves only those stocks', asy
   assert.equal(result.status, 'recorded');
   assert.equal(result.movement.kind, 'transfer');
   assert.deepEqual(d.stocks.calls(), {
-    findMany: 1,
+    findMany: 0,
     findByArticle: 0,
-    findByPairs: 0,
+    findByPairs: 1,
     saveMany: 1,
   });
   assert.equal(d.stocks.get('ART-1', 'WH-1', 'LOT-1').quantity.value, 6);
@@ -908,7 +950,7 @@ test('no alert when the available is at or above the minimum', async () => {
   }
 });
 
-test('the reservations are asked once for the affected pairs', async () => {
+test('the reservations are asked once for the register and once for the alert', async () => {
   const d = deps(
     [
       new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
@@ -930,7 +972,8 @@ test('the reservations are asked once for the affected pairs', async () => {
   });
 
   assert.equal(result.status, 'recorded');
-  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 1, findByReference: 0 });
+  // Una lectura para comprobar la disponible y otra despues de escribir para medir el minimo.
+  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 2, findByReference: 0 });
   assert.deepEqual(
     d.reservations
       .asked()
@@ -945,13 +988,15 @@ test('the reservations are asked once for the affected pairs', async () => {
   );
 });
 
-test('a movement whose pairs have no minimum reads neither the stocks nor the reservations', async () => {
+test('a movement whose pairs have no minimum does not read again for the alert', async () => {
   const d = deps();
 
   await register(d, enteringDto);
 
+  // El registro lee los pares una vez para las existencias; una entrada no consulta reservas, y el
+  // aviso sin minimo no lee nada.
   assert.equal(d.minimums.reads(), 1);
-  assert.equal(d.stocks.calls().findByPairs, 0);
+  assert.equal(d.stocks.calls().findByPairs, 1);
   assert.equal(d.reservations.calls().findActiveFor, 0);
 });
 
@@ -1001,11 +1046,12 @@ test('a movement that touches two pairs reads the stock of both in one call', as
   });
 
   assert.equal(result.status, 'recorded');
-  // Los dos pares se leen juntos: antes eran dos `findByArticle`, uno por par con minimo.
+  // Los dos pares se leen juntos —una vez para el efecto y otra para el aviso—: antes eran dos
+  // `findByArticle`, uno por par con minimo.
   assert.deepEqual(d.stocks.calls(), {
-    findMany: 1,
+    findMany: 0,
     findByArticle: 0,
-    findByPairs: 1,
+    findByPairs: 2,
     saveMany: 1,
   });
   assert.deepEqual(
@@ -1127,9 +1173,9 @@ test('a transfer between two locations of one warehouse reads once and writes on
   assert.equal(result.status, 'recorded');
   assert.equal(result.movement.kind, 'transfer');
   assert.deepEqual(d.stocks.calls(), {
-    findMany: 1,
+    findMany: 0,
     findByArticle: 0,
-    findByPairs: 0,
+    findByPairs: 1,
     saveMany: 1,
   });
   assert.equal(d.stocks.get('ART-1', 'WH-1', null, 'LOC-1').quantity.value, 6);
@@ -1224,4 +1270,210 @@ test('a movement without a location never asks the location directory', async ()
   await register(d, enteringDto);
 
   assert.deepEqual(d.locations.asked(), []);
+});
+
+/** Salida del par con la referencia que nombra una reserva activa: el hecho que la consume. */
+function saleDto(overrides = {}) {
+  return {
+    ...enteringDto,
+    reason: 'sale',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: null,
+    quantity: 4,
+    ...overrides,
+  };
+}
+
+test('an outbound movement with the reference of an active reservation consumes it', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-1', 4)],
+  );
+  const consuming = {
+    ...d,
+    reservations: {
+      ...d.reservations,
+      writer: {
+        ...d.reservations.writer,
+        updateStatus: async (id, status) => {
+          // El hecho y el estado de la reserva son una sola cosa: el consumo ocurre adentro.
+          assert.ok(
+            d.unitOfWork.depth() > 0,
+            'the reservation is consumed inside the unit of work',
+          );
+          return d.reservations.writer.updateStatus(id, status);
+        },
+      },
+    },
+  };
+
+  const result = await register(consuming, saleDto({ reference: 'REF-RES-1' }));
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(result.movement.reference, 'REF-RES-1');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 6);
+  assert.equal(d.reservations.get('RES-1').status, 'consumed');
+  assert.deepEqual(d.reservations.active(), []);
+  // Una lectura de existencias, una de reservas, una escritura de existencias y una de estado.
+  assert.deepEqual(d.stocks.calls(), {
+    findMany: 0,
+    findByArticle: 0,
+    findByPairs: 1,
+    saveMany: 1,
+  });
+  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 1, findByReference: 0 });
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 1 });
+});
+
+test('a sale with its own reservation succeeds even when another order reserved part of the pair', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-A', 3), reservationOf('RES-B', 4)],
+  );
+
+  // La fisica menos las dos reservas (3) no alcanza para 4; sin la propia, quedan 7 disponibles.
+  const result = await register(d, saleDto({ reference: 'REF-RES-B' }));
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 6);
+  assert.equal(d.reservations.get('RES-B').status, 'consumed');
+  assert.deepEqual(
+    d.reservations.active().map((reservation) => reservation.id.value),
+    ['RES-A'],
+  );
+});
+
+test('an outbound movement without a reservation fails when another order leaves the available short', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-A', 8)],
+  );
+
+  await assert.rejects(
+    register(d, saleDto({ quantity: 5 })),
+    (error) =>
+      error instanceof InsufficientAvailableStockError &&
+      error.name === 'InsufficientAvailableStockError' &&
+      error.available === 2 &&
+      error.requested === 5 &&
+      error.pair.articleId.value === 'ART-1' &&
+      error.pair.warehouseId.value === 'WH-1',
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
+  assert.equal(d.stocks.calls().saveMany, 0);
+  assert.equal(d.reservations.get('RES-A').status, 'active');
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 0 });
+});
+
+test('an outbound movement whose reservation does not cover its quantity fails and keeps it active', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-1', 3)],
+  );
+
+  await assert.rejects(
+    register(d, saleDto({ quantity: 5, reference: 'REF-RES-1' })),
+    (error) =>
+      error instanceof InsufficientAvailableStockError &&
+      error.name === 'InsufficientAvailableStockError' &&
+      error.available === 3 &&
+      error.requested === 5,
+  );
+
+  assert.equal(d.movements.size(), 0);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 10);
+  assert.equal(d.stocks.calls().saveMany, 0);
+  assert.equal(d.reservations.get('RES-1').status, 'active');
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 0 });
+});
+
+test('an inbound movement never consumes anything and never fails for availability', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-1', 10)],
+  );
+
+  const result = await register(d, { ...enteringDto, quantity: 5, reference: 'REF-RES-1' });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 15);
+  assert.equal(d.reservations.get('RES-1').status, 'active');
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 0 });
+  // Una entrada no compite con ninguna reserva: ni siquiera las consulta.
+  assert.equal(d.reservations.calls().findActiveFor, 0);
+});
+
+test('a transfer checks only the origin and succeeds when the destination holds reservations', async () => {
+  const d = deps(
+    [
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
+      new Stock({ articleId: 'ART-1', warehouseId: 'WH-2', quantity: 3 }),
+    ],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-D', 30, 'active', { warehouseId: 'WH-2' })],
+  );
+
+  const result = await register(d, {
+    ...enteringDto,
+    reason: 'adjustment',
+    originWarehouseId: 'WH-1',
+    destinationWarehouseId: 'WH-2',
+    quantity: 4,
+    reference: 'REF-RES-D',
+  });
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 6);
+  assert.equal(d.stocks.get('ART-1', 'WH-2').quantity.value, 7);
+  // La reserva del destino no se consume: el unico lado que sale es el origen.
+  assert.equal(d.reservations.get('RES-D').status, 'active');
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 0 });
+});
+
+test('a replay does not consume and does not read the reservations', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [],
+    undefined,
+    [reservationOf('RES-1', 4)],
+  );
+  const dto = saleDto({ reference: 'REF-RES-1' });
+
+  const first = await register(d, dto);
+  const second = await register(d, dto);
+
+  assert.equal(first.status, 'recorded');
+  assert.equal(second.status, 'alreadyRecorded');
+  assert.equal(d.reservations.get('RES-1').status, 'consumed');
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 1 });
+  assert.equal(d.reservations.calls().findActiveFor, 1);
+  assert.equal(d.stocks.calls().findByPairs, 1);
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 6);
 });

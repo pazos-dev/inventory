@@ -207,10 +207,16 @@ reserva no los distingue. Ese cálculo necesita dos puertos, así que lo hace el
 (`ReservationCommands.reserve`) y falla con `InsufficientAvailableStockError`, que lleva el par y los
 números. La regla del dominio es solo `cantidad positiva`: reservar `0` o menos no compromete nada.
 
-**Consumir una reserva dentro de un movimiento es la rebanada siguiente**: acá la reserva se crea, se
-libera y se consume como operación propia, pero `MovementCommands.register` todavía no la busca ni la
-consume. Lo reservado ya se descuenta de lo disponible en las consultas de existencia y en la
-comparación con el mínimo (§Consultas de existencia, §Stock mínimo por artículo y almacén).
+**Consumir la reserva es parte del movimiento que la salda.** Cuando `MovementCommands.register`
+recibe un `reference` y hay una reserva **activa** del mismo **par artículo + almacén** con esa
+referencia, la consume con `ReservationWriter.updateStatus(id, 'consumed')` **dentro de la misma
+unidad de trabajo**: el movimiento y el cambio de estado son un solo hecho. La coincidencia es por
+par, no por lote: una reserva que nombra un lote cubre la salida de cualquier lote de ese par. Si la
+reserva no cubre la cantidad del movimiento, falla con `InsufficientAvailableStockError` y la reserva
+sigue activa. Una salida sin referencia —o cuya referencia no nombra ninguna reserva activa— es una
+salida normal, y una entrada o el lado de destino de un traslado nunca consumen. Lo reservado también
+se descuenta de lo disponible en las consultas de existencia y en la comparación con el mínimo
+(§Consultas de existencia, §Stock mínimo por artículo y almacén).
 
 ### Dónde termina el inventario
 
@@ -346,6 +352,9 @@ después actuar.
 - **El vencimiento es dato, no temporizador**: el core no lee el reloj. `isExpiredAt(now)` responde
   si la fecha ya llegó y quién barre las vencidas es quien llama, igual que `occurredAt` es del hecho
   y no del request.
+- **La reserva se consume con el movimiento, no después**: la salida y el cambio de estado van en la
+  misma unidad de trabajo, así no existe el estado intermedio «existencia descontada y reserva
+  todavía activa», que dejaría el par sobre-comprometido y haría fallar la siguiente venta sin motivo.
 
 ## Capa de aplicación
 
@@ -355,9 +364,10 @@ repite una regla del agregado.
 
 Hoy hay seis conceptos con casos de uso, partidos por intención. `MovementCommands.register`
 registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
-donde el hecho del historial y la existencia que lo refleja se escriben juntos, y por eso el único
-que necesita una transacción. `WarehouseCommands` y `WarehouseQueries` son el alta, la edición, el
-borrado, la consulta y el listado del almacén, el concepto sobre el que se apoyan los demás.
+donde el hecho del historial, la existencia que lo refleja y la reserva que el hecho salda se
+escriben juntos, y por eso el único que necesita una transacción. `WarehouseCommands` y
+`WarehouseQueries` son el alta, la edición, el borrado, la consulta y el listado del almacén, el
+concepto sobre el que se apoyan los demás.
 `LocationCommands` y `LocationQueries` son el alta, la edición, el borrado, la consulta y el listado
 **por almacén** de la ubicación física (§Ubicaciones físicas): el listado siempre pide el almacén,
 porque una ubicación solo existe dentro de uno, y el borrado consulta las existencias de la ubicación
@@ -386,27 +396,31 @@ historial que ya existe, así que tampoco la edita a mano.
 | `LocationWriter` | `insert(location)`, `update(location)` y `delete(id)`, con los mismos significados que el almacén: `insert` responde `inserted` o `idTaken` con la ubicación guardada, `update` si la ubicación **existe** —repetir los mismos datos sigue siendo una escritura— y `delete` si borró algo. |
 | `LocationDirectory` | `existsIn(warehouseId, locationId)`. La única pregunta que el registro del movimiento necesita del directorio de ubicaciones: si esa ubicación pertenece a ese almacén. Va **fuera** de la transacción porque la tabla de ubicaciones es de otro módulo, y una ubicación de otro almacén es, para este puerto, una ubicación que no está. |
 | `ReservationReader` | `findById(id)`, `findActiveFor(pairs)` y `findByReference(reference)`. Lectura de reservas: `findActiveFor` devuelve **solo las activas** de esos pares `StockPair`, de cualquier lote, ubicación y referencia, en **una sola** llamada, porque las consumidas, liberadas y vencidas ya no comprometen existencia; `findByReference` devuelve **todas** las reservas de esa referencia, en cualquier estado y sin orden garantizado. |
-| `ReservationWriter` | `insert(reservation)` responde `inserted` o `idTaken` con la reserva guardada, y `updateStatus(id, status)` responde si **había** una reserva con ese id —no si cambió algo—, porque la transición ya la validó el agregado. |
+| `ReservationWriter` | `insert(reservation)` responde `inserted` o `idTaken` con la reserva guardada, y `updateStatus(id, status)` responde si **había** una reserva con ese id —no si cambió algo—, porque la transición ya la validó el agregado. El registro del movimiento lo usa para consumir la reserva de su referencia adentro de la misma transacción. |
 | `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
 
-El movimiento inyecta los seis juntos —historial, existencias, catálogo, mínimos, ubicaciones y
-unidad de trabajo— como `MovementDependencies`; el almacén inyecta una estrategia por caso de uso,
-porque cada operación necesita una sola.
+El movimiento inyecta los ocho juntos —historial, existencias, catálogo, mínimos, reservas, escritor
+de reservas, ubicaciones y unidad de trabajo— como `MovementDependencies`; el almacén inyecta una
+estrategia por caso de uso, porque cada operación necesita una sola.
 
 | Paso de `register` | Qué hace |
 | --- | --- |
 | 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Valida también el motivo, la referencia y la coherencia entre motivo y dirección. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
 | 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
 | 3 | `locations.existsIn`, también **fuera** de la transacción, **una vez por cada efecto que declara ubicación** y en el orden de `movement.effects`: una ubicación que no está en el almacén de su efecto falla con `MovementLocationNotInWarehouseError` sin abrir la unidad de trabajo. Un movimiento sin ubicaciones no le pregunta nada al directorio. |
-| 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no toca ninguna existencia. Si insertó, lee **una sola vez** las existencias de las identidades de `movement.effects` —almacén + lote + ubicación—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote y esa ubicación para la identidad que todavía no existía— y escribe el lote entero con **un solo** `saveMany`. |
-| 5 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y lee **de una vez** las existencias de los pares que tienen mínimo (`stocks.findByPairs`) —los lotes que no cambiaron siguen contando, y un solo par también se lee por ahí—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
+| 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no lee nada más. Si insertó, lee **una sola vez** las existencias de los pares artículo + almacén que el movimiento toca (`stocks.findByPairs`) y **una sola vez** las reservas activas de esos pares (`reservations.findActiveFor`). De esa misma lectura de existencias salen las dos cosas: la existencia de cada identidad de `movement.effects` —almacén + lote + ubicación— y el total físico del par contra el que se mide la disponible, así que no hay un viaje más para el mismo dato. |
+| 5 | Si el movimiento tiene `reference` y hay una reserva **activa** de esa referencia en el par del **efecto de salida**, esa reserva es la que el hecho consume: si su cantidad no cubre la del movimiento, falla con `InsufficientAvailableStockError` y la reserva queda activa. Después, cada efecto de salida —el origen de un traslado es el único— tiene que cumplir `cantidad <= física del par − reservas activas restantes`, donde «restantes» excluye la que el hecho consume porque deja de estar activa en esta misma transacción. Si no se cumple, falla con `InsufficientAvailableStockError`. Una entrada no tiene efecto de salida, así que no comprueba nada. Todo esto ocurre **antes** de escribir: un movimiento rechazado no deja existencia ni estado cambiado. |
+| 6 | Ya aprobada la disponible, escribe el consumo —un solo `reservationWriter.updateStatus(id, 'consumed')`, solo si hay reserva que consumir—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote y esa ubicación para la identidad que todavía no existía— y escribe el lote entero de existencias con **un solo** `saveMany`. |
+| 7 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y lee **de una vez** las existencias de los pares que tienen mínimo (`stocks.findByPairs`) —los lotes que no cambiaron siguen contando, y un solo par también se lee por ahí—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
 
 Un traslado mueve del origen al destino la cantidad del lote y de la ubicación declarados en cada
 lado; una entrada crea la existencia de ese lote y esa ubicación si no existía —la existencia sin
-ubicar es otra identidad—; una salida que pide más de lo que ese lote y esa ubicación tienen falla
-con `InsufficientStockError` sin necesidad de una regla aparte, aunque otro lote u otra ubicación del
-mismo almacén tenga unidades. Si algo falla adentro de `run`, no queda movimiento ni existencia escrita: por eso
-la transacción es un puerto y no un detalle del adaptador.
+ubicar es otra identidad—; una salida que no entra en la **disponible** del par falla con
+`InsufficientAvailableStockError`, y una que sí entra pero pide más de lo que ese lote y esa ubicación
+tienen falla con `InsufficientStockError`, aunque otro lote u otra ubicación del mismo almacén tenga
+unidades. Las reservas se suman por par y no por lote, así que una reserva cubre el lote que el
+movimiento declare. Si algo falla adentro de `run`, no queda movimiento ni existencia escrita ni
+reserva consumida: por eso la transacción es un puerto y no un detalle del adaptador.
 
 La repetición no cuesta ninguna lectura previa: `insert` la resuelve adentro de la transacción con el
 índice único del adaptador y devuelve el movimiento guardado. La unidad de trabajo sigue haciendo
@@ -431,15 +445,22 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findMany`), 1 (`saveMany`), 1 (`minimums.findMany`), 1 (`findByPairs`) y 1 (`findActiveFor`) cuando algún par tiene mínimo | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findByPairs`), 1 (`findActiveFor`), 1 (`updateStatus`) solo si consume una reserva, 1 (`saveMany`) y, cuando algún par tiene mínimo, 1 (`minimums.findMany`), 1 (`findByPairs`) y 1 (`findActiveFor`) más para el aviso | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
 
 **El aviso se mide sobre lo disponible.** Cuando algún par del movimiento tiene mínimo, el registro
-lee las existencias de esos pares con una sola `findByPairs` y sus reservas activas con una sola
-`findActiveFor`, resta por par y compara contra el mínimo. Dos pares con mínimo cuestan dos viajes
-—uno por puerto— y no uno por par; un movimiento cuyos pares no tienen mínimo no lee existencias ni
-reservas, porque sin mínimo no hay nada que comparar.
+lee otra vez las existencias de esos pares con una sola `findByPairs` y sus reservas activas con una
+sola `findActiveFor` —después de escribir, para que el total salga del guardado—, resta por par y
+compara contra el mínimo. Dos pares con mínimo cuestan dos viajes —uno por puerto— y no uno por par;
+un movimiento cuyos pares no tienen mínimo no suma ninguna lectura a las que ya hizo el registro, y
+sin mínimo no hay nada que comparar.
+
+**La disponible se comprueba antes de escribir.** Es la física del par menos las reservas activas del
+par, sin contar la que el propio hecho consume; una venta sin reserva que deje el par por debajo de
+lo pedido falla con `InsufficientAvailableStockError` sin escribir nada, y el error lleva el par, lo
+disponible y lo pedido. Como la disponible nunca supera la física, esa comprobación cubre también la
+salida que pide más de lo que hay en el almacén.
 
 Queda además el contrato de los listados: `Page`, `PageQuery`, `PaginationError` y el techo de página
 (`PaginationRules.MAX_LIMIT = 100`). Sin ese techo, un listado puede pedir la tabla entera y el
@@ -689,10 +710,6 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 ## Pendiente
 
-- Consumir reservas al registrar un movimiento: `MovementCommands.register` todavía no busca ni
-  consume la reserva de la referencia. Es la rebanada siguiente (§Reservas): lo reservado ya se
-  descuenta de lo disponible en las consultas y en el mínimo, pero el movimiento que sale no libera
-  la reserva que lo cubría.
 - Listado paginado de existencias: la consulta por par devuelve lo que hay, sin paginar ni prometer
   orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice

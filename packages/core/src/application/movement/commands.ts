@@ -1,11 +1,13 @@
 import { Movement, MovementError, type CreateMovementDto } from '../../domain/movement/index.js';
 import { MovementRules, type StockEffect } from '../../domain/movement/rules.js';
+import type { Reservation } from '../../domain/reservation/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import { Quantity } from '../../domain/shared/value-objects/quantity.js';
 import { Stock } from '../../domain/stock/index.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
-import type { StockKey, StockMinimumKey } from '../stock/index.js';
+import { InsufficientAvailableStockError } from '../reservation/index.js';
+import type { StockKey, StockMinimumKey, StockPair } from '../stock/index.js';
 import { availableLevel } from '../stock/levels.js';
 import type { MovementDependencies } from './ports.js';
 
@@ -90,6 +92,71 @@ function pairTotals(
   }
 
   return totals;
+}
+
+/**
+ * El unico efecto de salida del movimiento: una salida lo tiene y un traslado solo en el origen.
+ *
+ * Es el lado que compromete existencia, asi que es el unico que se compara con la disponible y el
+ * unico cuyo par puede consumir la reserva de la referencia. Una entrada no tiene ninguno.
+ */
+function outboundPair(movement: Movement): StockPair | null {
+  const outbound = movement.effects.find((effect) => effect.direction === 'out');
+
+  if (outbound === undefined) {
+    return null;
+  }
+
+  return { articleId: movement.articleId, warehouseId: outbound.warehouseId };
+}
+
+/**
+ * La reserva activa que este hecho consume: la de su referencia, en el par que sale.
+ *
+ * Se busca entre las activas ya leidas y no por `findByReference`, porque la reserva solo cuenta si
+ * es de ese par: una reserva con la misma referencia en otro almacen es de otra orden. La reserva
+ * es del par y no del lote, asi que cubre el lote que el movimiento haya declarado.
+ */
+function reservationToConsume(
+  movement: Movement,
+  pair: StockPair | null,
+  active: readonly Reservation[],
+): Reservation | null {
+  const reference = movement.reference;
+
+  if (reference === null || pair === null) {
+    return null;
+  }
+
+  return (
+    active.find(
+      (reservation) =>
+        reservation.reference === reference &&
+        reservation.articleId.equals(pair.articleId) &&
+        reservation.warehouseId.equals(pair.warehouseId),
+    ) ?? null
+  );
+}
+
+/**
+ * La disponible del par para este hecho: la fisica menos las reservas activas que el hecho no
+ * consume.
+ *
+ * La reserva propia no resta porque deja de estar activa en la misma transaccion, y por eso una
+ * venta con su reserva entra aunque otras ordenes hayan comprometido el resto del par. La resta es
+ * cruda, sin recortar: un par sobre-reservado rechaza todo lo que se le pida, como en el alta de una
+ * reserva.
+ */
+function pairAvailable(
+  pair: StockPair,
+  physical: ReadonlyMap<string, Quantity>,
+  reserved: ReadonlyMap<string, Quantity>,
+  consumed: Reservation | null,
+): number {
+  const key = pairKey(pair.articleId, pair.warehouseId);
+  const committed = (reserved.get(key)?.value ?? 0) - (consumed?.quantity.value ?? 0);
+
+  return (physical.get(key)?.value ?? 0) - committed;
 }
 
 /**
@@ -192,13 +259,49 @@ export class MovementCommands {
         return { status: 'alreadyRecorded', movement: insertion.movement };
       }
 
-      const current = new Map(
-        (
-          await deps.stocks.findMany(
-            movement.effects.map((effect) => stockKey(movement.articleId, effect)),
-          )
-        ).map((stock) => [identity(stock), stock] as const),
-      );
+      const pairs = affectedPairs(movement);
+      const outbound = outboundPair(movement);
+
+      // Una sola lectura por par cubre las dos cosas que el registro necesita: la existencia de cada
+      // identidad que el efecto toca y el total fisico del par contra el que se mide la disponible.
+      // Leerla por identidad con `findMany` seria un viaje mas para el mismo dato.
+      const pairStocks = await deps.stocks.findByPairs(pairs);
+      // Las activas de esos pares, de una vez: la de la referencia es la que este hecho consume y
+      // las demas son lo que la salida no puede tocar. Una entrada no consulta nada: no compite con
+      // ninguna reserva, asi que pedirlas seria un viaje que no cambia una decision.
+      const active = outbound === null ? [] : await deps.reservations.findActiveFor(pairs);
+      const current = new Map(pairStocks.map((stock) => [identity(stock), stock] as const));
+      const consumed = reservationToConsume(movement, outbound, active);
+
+      // Todo lo que puede rechazar el hecho se decide antes de escribir: ni la existencia ni el
+      // estado de la reserva se tocan si la disponible no alcanza.
+      if (outbound !== null) {
+        if (consumed !== null && consumed.quantity.value < movement.quantity.value) {
+          // La reserva de la referencia no cubre el hecho: lo disponible para esta salida es lo que
+          // esa reserva comprometio, no lo que quede en el resto del par.
+          throw InsufficientAvailableStockError.exceeds(
+            outbound,
+            consumed.quantity.value,
+            movement.quantity.value,
+          );
+        }
+
+        const available = pairAvailable(
+          outbound,
+          pairTotals(pairStocks),
+          pairTotals(active),
+          consumed,
+        );
+
+        if (movement.quantity.value > available) {
+          throw InsufficientAvailableStockError.exceeds(outbound, available, movement.quantity.value);
+        }
+      }
+
+      if (consumed !== null) {
+        await deps.reservationWriter.updateStatus(consumed.id, 'consumed');
+      }
+
       const stocks = movement.effects.map((effect) =>
         MovementRules.applyTo(
           effect,
