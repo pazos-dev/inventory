@@ -1,6 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 
+import { SnapshotUnavailableError } from './snapshot-unavailable-error.js';
+
+type OpenTransaction = {
+  readonly client: PoolClient;
+  readonly isolation: 'snapshot' | undefined;
+};
+
 /**
  * Canal de acceso a Postgres del adaptador.
  *
@@ -11,7 +18,7 @@ import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
  */
 export class PgSession {
   readonly #pool: Pool;
-  readonly #client = new AsyncLocalStorage<PoolClient>();
+  readonly #open = new AsyncLocalStorage<OpenTransaction>();
 
   constructor(pool: Pool) {
     this.#pool = pool;
@@ -21,11 +28,13 @@ export class PgSession {
     text: string,
     values?: unknown[],
   ): Promise<QueryResult<R>> {
-    const client = this.#client.getStore();
+    const open = this.#open.getStore();
 
-    if (client === undefined) {
+    if (open === undefined) {
       return values === undefined ? this.#pool.query<R>(text) : this.#pool.query<R>(text, values);
     }
+
+    const { client } = open;
 
     return values === undefined ? client.query<R>(text) : client.query<R>(text, values);
   }
@@ -35,15 +44,20 @@ export class PgSession {
    * El `finally` devuelve el cliente al pool aunque el `commit` falle, o el pool se queda sin
    * conexiones despues de unos cuantos errores.
    *
-   * Una transaccion anidada se une a la de afuera en vez de abrir otra: no hay handle que pasar por
-   * el puerto, asi que dos transacciones en la misma pila serian dos bases distintas para el mismo
-   * trabajo. Si la de afuera no pidio `snapshot`, la de adentro corre sin el.
+   * Una transaccion anidada se une a la de afuera: no hay handle que pasar por el puerto, asi que dos
+   * transacciones en la misma pila serian dos bases distintas para el mismo trabajo. Si la de afuera
+   * ya es `snapshot`, la de adentro lo hereda; si no lo es y la de adentro lo pide, no hay forma de
+   * darselo y el pedido falla en vez de resolverse en silencio.
    */
   async transaction<T>(isolation: 'snapshot' | undefined, work: () => Promise<T>): Promise<T> {
-    const open = this.#client.getStore();
+    const open = this.#open.getStore();
 
     if (open !== undefined) {
-      return this.#client.run(open, work);
+      if (isolation === 'snapshot' && open.isolation !== 'snapshot') {
+        throw new SnapshotUnavailableError();
+      }
+
+      return work();
     }
 
     const client = await this.#pool.connect();
@@ -52,7 +66,7 @@ export class PgSession {
       await client.query(
         isolation === 'snapshot' ? 'begin isolation level repeatable read' : 'begin',
       );
-      const value = await this.#client.run(client, work);
+      const value = await this.#open.run({ client, isolation }, work);
       await client.query('commit');
       return value;
     } catch (error) {

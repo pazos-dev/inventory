@@ -3,7 +3,7 @@ import test, { after } from 'node:test';
 
 import { unitOfWorkContract } from '@pazos-dev/inventory-core/contracts';
 
-import { PgSession, PgUnitOfWork } from '../../dist/index.js';
+import { PgSession, PgUnitOfWork, SnapshotUnavailableError } from '../../dist/index.js';
 import { createPool, resetDatabase } from '../support/database.mjs';
 
 const pool = createPool();
@@ -119,4 +119,35 @@ test('concurrent snapshot unit of works run on their own snapshot', async () => 
 
   assert.deepEqual(first, ['a']);
   assert.deepEqual(second, ['b']);
+});
+
+test('a nested snapshot unit of work refuses a transaction that is not a snapshot', async () => {
+  await resetDatabase(pool);
+
+  // El nivel de aislamiento de una transaccion abierta no se puede subir: pedir la foto adentro de
+  // una transaccion que no la tiene que fallar, no resolverse en silencio.
+  await assert.rejects(
+    unitOfWork.run(async () => {
+      await unitOfWork.run(async () => undefined, { isolation: 'snapshot' });
+    }),
+    SnapshotUnavailableError,
+  );
+});
+
+test('a nested snapshot unit of work inherits the snapshot of the outer one', async () => {
+  await resetDatabase(pool);
+
+  const isolation = await unitOfWork.run(
+    async () =>
+      unitOfWork.run(
+        async () => {
+          const { rows } = await session.query('show transaction_isolation');
+          return rows[0].transaction_isolation;
+        },
+        { isolation: 'snapshot' },
+      ),
+    { isolation: 'snapshot' },
+  );
+
+  assert.equal(isolation, 'repeatable read');
 });

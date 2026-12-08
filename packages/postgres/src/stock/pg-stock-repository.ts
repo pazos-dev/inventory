@@ -4,6 +4,10 @@ import { PgStockReader } from './pg-stock-reader.js';
 
 const COLUMNS = '(article_id, warehouse_id, lot_id, location_id, quantity)';
 
+// Cinco parametros por fila contra el tope de 65535 de Postgres: se escribe por tandas y una
+// reconstruccion grande no choca con el limite en vez de guardarse a medias.
+const ROWS_PER_STATEMENT = 1000;
+
 function placeholders(count: number): string {
   return Array.from({ length: count }, (_, index) => {
     const first = index * 5;
@@ -61,19 +65,23 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
     // cantidad, que es lo mismo que dejaria escribirlas en orden.
     const distinct = distinctByIdentity(stocks);
 
-    if (distinct.length === 0) {
-      return;
+    for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
+      const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
+      await this.session.query(upsertSql(batch.length), valuesOf(batch));
     }
-
-    await this.session.query(upsertSql(distinct.length), valuesOf(distinct));
   }
 
   async replaceAll(stocks: readonly Stock[]): Promise<void> {
     // Lo que no viene en el lote no existe: es la unica forma de que el guardado y el historial
     // digan lo mismo. `transaction` se une a la que abrio quien llama, si la hay.
+    const distinct = distinctByIdentity(stocks);
+
     await this.session.transaction(undefined, async () => {
+      // El bloqueo cierra la ventana entre el borrado y la escritura: sin el, una existencia que se
+      // registre en el medio sobrevive a la reconstruccion y la proyeccion deja de ser una sola.
+      await this.session.query('lock table stock in access exclusive mode');
       await this.session.query('delete from stock');
-      await this.saveMany(stocks);
+      await this.saveMany(distinct);
     });
   }
 }

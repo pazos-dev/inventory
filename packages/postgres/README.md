@@ -60,8 +60,11 @@ transacción tiene su propio cliente, así que dos corridas concurrentes no se v
 **Una transacción anidada se une a la de afuera** en vez de abrir otra: no hay handle que pasar por el
 puerto, así que dos transacciones en la misma pila serían dos bases distintas para el mismo trabajo.
 Si la de afuera no pidió `snapshot`, la de adentro corre sin él; lo que no puede pasar es que un
-`replaceAll` commitee solo el `delete`. Lo comprueba `a nested unit of work joins the outer
-transaction` en `tests/contracts/unit-of-work.test.mjs`.
+`replaceAll` commitee solo el `delete`. Si la de adentro **sí** pide `snapshot` y la de afuera no lo
+es, el nivel de aislamiento no se puede subir a mitad de camino: el pedido falla con
+`SnapshotUnavailableError` en vez de resolverse en silencio. Lo comprueban `a nested unit of work
+joins the outer transaction` y los dos casos del snapshot anidado en
+`tests/contracts/unit-of-work.test.mjs`.
 
 ## La base
 

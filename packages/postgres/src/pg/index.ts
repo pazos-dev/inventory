@@ -1,2 +1,3 @@
 export * from './session.js';
+export * from './snapshot-unavailable-error.js';
 export * from './unit-of-work.js';

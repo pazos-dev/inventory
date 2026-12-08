@@ -114,3 +114,17 @@ test('saveMany writes one row when the batch repeats an identity', async () => {
     ['LOT-1', 7],
   ]);
 });
+
+test('saveMany writes a batch larger than one statement can bind', async () => {
+  await resetDatabase(pool);
+  await seedParents();
+  const repository = new PgStockRepository(session);
+
+  // Cinco parametros por fila contra el tope de 65535 de Postgres: catorce mil identidades no entran
+  // en un solo `insert`, asi que el lote se escribe por tandas y no se queda a mitad de camino.
+  const batch = Array.from({ length: 14000 }, (_, index) => stock(`LOT-${index}`, index + 1));
+
+  await repository.saveMany(batch);
+
+  assert.equal((await repository.findByArticle(article)).length, batch.length);
+});
