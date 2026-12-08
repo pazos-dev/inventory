@@ -53,7 +53,7 @@ export class PgReservationWriter implements ReservationWriter {
 
     if (stored === null) {
       throw new Error(
-        `la reserva ${reservation.id.value} choco con una fila que ya no existe en la base`,
+        `the reservation ${reservation.id.value} was taken and then removed by another transaction`,
       );
     }
 

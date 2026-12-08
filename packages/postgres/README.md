@@ -1,0 +1,225 @@
+# @pazos-dev/inventory-postgres
+
+Adaptador Postgres de `@pazos-dev/inventory-core`. Implementa los puertos de la capa de aplicación del
+motor —almacén, ubicación y su directorio, movimiento, existencia, mínimo, reserva y unidad de
+trabajo— contra una base real, y pasa las suites de contrato del core. **No decide nada**: las reglas,
+las identidades y los errores son del motor; acá solo se guardan y se vuelven a leer.
+
+## Requisitos
+
+| Requisito | Por qué |
+| --- | --- |
+| Node >= 24 y pnpm >= 10 | lo que declara `engines` en la raíz del monorepo; el paquete es ESM `NodeNext` |
+| Postgres >= 15 | el `UNIQUE NULLS NOT DISTINCT` de `stock` no existe antes, y sin él la existencia sin lote deja de ser una sola fila |
+| `DATABASE_URL`, o el Postgres del sistema instalado | con la variable, la base es esa; sin ella, la primera corrida levanta un clúster descartable (`initdb`, `pg_ctl`, `pg_isready`, `psql` y `createdb` en el `PATH`) |
+
+## Cómo se arma
+
+```ts
+import { Pool } from 'pg';
+import { PgSession, PgUnitOfWork } from '@pazos-dev/inventory-postgres';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const session = new PgSession(pool);
+const unitOfWork = new PgUnitOfWork(session);
+```
+
+`PgSession` es el canal: envuelve el `pool` de `pg` y expone `query` y `transaction`. `PgUnitOfWork`
+implementa `UnitOfWork` sobre él: `run(work, request?)` abre una transacción, deja el trabajo adentro
+y la cierra; `request.isolation === 'snapshot'` se traduce a `begin isolation level repeatable read`,
+que es la foto fija que necesita la reconstrucción de existencias.
+
+Cada área tiene sus clases, y todas reciben **la misma sesión**, nunca el `pool`:
+
+| Clase | Puerto del core | Constructor |
+| --- | --- | --- |
+| `PgSession` | — (canal, no un puerto) | `new PgSession(pool)` |
+| `PgUnitOfWork` | `UnitOfWork` | `new PgUnitOfWork(session)` |
+| `PgWarehouseReader` · `PgWarehouseWriter` | `WarehouseReader` · `WarehouseWriter` | `new PgWarehouseReader(session)` |
+| `PgLocationReader` · `PgLocationWriter` · `PgLocationDirectory` | `LocationReader` · `LocationWriter` · `LocationDirectory` | `new PgLocationReader(session)` |
+| `PgMovementReader` · `PgMovementWriter` | `MovementReader` · `MovementWriter` | `new PgMovementReader(session)` |
+| `PgStockReader` · `PgStockRepository` | `StockReader` · `StockRepository` | `new PgStockRepository(session)`, que hereda el lector |
+| `PgStockMinimumReader` · `PgStockMinimumWriter` | `StockMinimumReader` · `StockMinimumWriter` | `new PgStockMinimumReader(session)` |
+| `PgReservationReader` · `PgReservationWriter` | `ReservationReader` · `ReservationWriter` | `new PgReservationReader(session)` |
+
+El escritor de movimientos y el de reservas se arman su propio lector sobre la misma sesión: lo que
+devuelven en `alreadyRecorded` o `idTaken` es la fila guardada, leída con la consulta del lector.
+
+### Por qué el cliente activo viaja por `AsyncLocalStorage`
+
+Los puertos del motor no reciben un handle de transacción: `stocks.findMany(keys)` y
+`movements.insert(movement)` son firmas sin conexión, y ese contrato no se toca por un detalle del
+motor de persistencia. Así que el cliente activo viaja dentro de `PgSession` por
+`AsyncLocalStorage`: `query` pregunta si hay un cliente en el contexto y, si lo hay, consulta por él;
+si no, consulta con el `pool`.
+
+`transaction` pide un cliente al `pool`, lo pone en el contexto y lo devuelve en el `finally` —aunque
+el `commit` falle, o el pool se queda sin conexiones después de unos cuantos errores—. Cada
+transacción tiene su propio cliente, así que dos corridas concurrentes no se ven entre sí.
+
+**Una transacción anidada se une a la de afuera** en vez de abrir otra: no hay handle que pasar por el
+puerto, así que dos transacciones en la misma pila serían dos bases distintas para el mismo trabajo.
+Si la de afuera no pidió `snapshot`, la de adentro corre sin él; lo que no puede pasar es que un
+`replaceAll` commitee solo el `delete`. Lo comprueba `a nested unit of work joins the outer
+transaction` en `tests/contracts/unit-of-work.test.mjs`.
+
+## La base
+
+`schema.sql` es la única fuente de verdad y **no hay migraciones**: la base no guarda nada que no se
+pueda reconstruir desde el historial de movimientos, así que el esquema se tira y se vuelve a crear
+entero.
+
+```bash
+psql "$DATABASE_URL" -f schema.sql
+```
+
+Deja la base como nueva: el archivo empieza con `drop table ... cascade` y crea las seis tablas
+(`warehouse`, `location`, `movement`, `stock`, `stock_minimum`, `reservation`) con sus claves
+foráneas, sus `check` y sus cuatro índices. Volver a correrlo no pide ningún paso previo.
+
+Las pruebas hacen lo mismo por su cuenta: aplican el esquema una vez por proceso y, antes de cada
+caso, dejan las tablas vacías con
+`truncate warehouse, location, movement, stock, stock_minimum, reservation restart identity cascade`.
+
+### Sin `DATABASE_URL`: clúster descartable
+
+Con `DATABASE_URL` definido, el paquete usa esa base y no hace nada más. Sin la variable, la primera
+corrida levanta un clúster propio con el Postgres ya instalado (`scripts/ensure-database.mjs`):
+
+| Qué | Valor por defecto | Variable |
+| --- | --- | --- |
+| Directorio de datos | `/tmp/inventory-pg` | `INVENTORY_PG_DATA` |
+| Puerto | `55432` en `127.0.0.1` | `INVENTORY_PG_PORT` |
+| Base | `inventory_test` | `INVENTORY_PG_DATABASE` |
+| URL resultante | `postgres://postgres@127.0.0.1:55432/inventory_test` | — |
+
+Lo crea con `initdb --auth=trust` y lo arranca con `fsync`, `full_page_writes` y
+`synchronous_commit` apagados: es una base de pruebas que se reconstruye entera en cada corrida. Si el
+clúster ya está arriba, el script lo reutiliza; el log del servidor queda en `/tmp/inventory-pg.log`.
+Es efímero y no toca el clúster de la máquina: no hace falta un rol ni una contraseña en el Postgres
+del sistema.
+
+**El paquete no trae Docker** ni un `docker-compose.yml`: la base es el Postgres que ya está instalado,
+o la que diga `DATABASE_URL`.
+
+## Los contratos
+
+El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
+motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
+recién aplicado en cada caso. Son **14 suites y 90 pruebas**:
+
+| Área | Suites | Archivo |
+| --- | --- | --- |
+| Almacén | `warehouseReaderContract`, `warehouseWriterContract` | `tests/contracts/warehouse.test.mjs` |
+| Ubicación y su directorio | `locationReaderContract`, `locationWriterContract`, `locationDirectoryContract` | `tests/contracts/location.test.mjs` |
+| Movimientos | `movementReaderContract`, `movementWriterContract` | `tests/contracts/movement.test.mjs` |
+| Existencias | `stockReaderContract`, `stockRepositoryContract` | `tests/contracts/stock-reader.test.mjs`, `stock-repository.test.mjs` |
+| Mínimos | `stockMinimumReaderContract`, `stockMinimumWriterContract` | `tests/contracts/stock-minimum-reader.test.mjs`, `stock-minimum-writer.test.mjs` |
+| Reservas | `reservationReaderContract`, `reservationWriterContract` | `tests/contracts/reservation-reader.test.mjs`, `reservation-writer.test.mjs` |
+| Unidad de trabajo | `unitOfWorkContract` | `tests/contracts/unit-of-work.test.mjs` |
+
+`articleCatalogContract` queda **fuera**: el catálogo de artículos es de otro módulo. El adaptador
+guarda `article_id` como identificador opaco y no promete describirlo; la política de lote la decide
+el motor que sí es dueño del artículo.
+
+`locationDirectoryContract` **sí entra**, porque `location` es tabla del inventario: el puerto solo
+pregunta si una ubicación pertenece a un almacén, y esa columna existe acá.
+
+El runner es **serial a propósito**: `scripts/run-tests.mjs` descubre `tests/**/*.test.mjs` y corre
+`node --test --test-concurrency=1`. Hay una sola base para todo el paquete y cada caso arranca con
+`truncate ... cascade`, así que dos archivos a la vez se borrarían las filas entre ellos. El orden
+serial es parte del examen, no una preferencia de velocidad.
+
+## Del puerto a la tabla
+
+| Puerto | Tabla | Lo que el adaptador no puede perder |
+| --- | --- | --- |
+| `WarehouseReader` · `WarehouseWriter` | `warehouse` | `insert` responde `idTaken` con la fila guardada, no con la intentada; `delete` responde si borró. |
+| `LocationReader` · `LocationWriter` · `LocationDirectory` | `location` | El almacén de una ubicación no se muda: `update` solo toca segmentos y el código derivado. `existsIn` es falso si el par no coincide. |
+| `MovementReader` · `MovementWriter` | `movement` | `list` en orden de `recorded_seq`; `findByArticle` estable entre páginas; la repetición no pisa el hecho guardado. |
+| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
+| `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
+| `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`; `updateStatus` responde si el id existe, no si cambió. |
+| `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y deja el trabajo adentro; una anidada se une a la de afuera. |
+
+## Límites conocidos
+
+- **El conflicto sin fila vuelve como `Error` plano.** `PgWarehouseWriter`, `PgLocationWriter` y
+  `PgReservationWriter` releen la fila después del conflicto para responder `idTaken`; si esa fila ya
+  no está —otra transacción la borró en el medio— el puerto no tiene una respuesta y lanzan `Error`.
+  `PgMovementWriter` no falla en ese caso: si el conflicto no deja fila guardada vuelve a intentar el
+  `insert`, porque el conflicto pudo ser de una transacción deshecha.
+- **`article_id` y `lot_id` no tienen clave foránea.** El artículo y el lote son identificadores
+  opacos de otros módulos; una clave foránea acá ataría dos modelos que no se conocen. Las claves
+  foráneas que existen son las de `warehouse_id` y `location_id`.
+- **Los contratos viajan compilados.** El subcamino `./contracts` de `@pazos-dev/inventory-core` es
+  `dist/contracts` e importa `node:test`, y las pruebas de este paquete importan `dist/index.js`: hay
+  que construir antes de probar (`pnpm build && pnpm test`).
+- **No hay migraciones ni Docker.** Un cambio de esquema es un `schema.sql` nuevo y una base nueva;
+  cambiar el esquema con datos adentro no es un caso de uso de este paquete.
+
+## Ejemplo mínimo
+
+El almacén de destino y el artículo tienen que existir antes: las claves foráneas lo exigen para el
+primero, y el catálogo de artículos lo pregunta el core para el segundo.
+
+```ts
+import { Pool } from 'pg';
+import { MovementCommands, MovementQueries } from '@pazos-dev/inventory-core';
+import {
+  PgLocationDirectory,
+  PgMovementReader,
+  PgMovementWriter,
+  PgReservationReader,
+  PgReservationWriter,
+  PgSession,
+  PgStockMinimumReader,
+  PgStockRepository,
+  PgUnitOfWork,
+} from '@pazos-dev/inventory-postgres';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const session = new PgSession(pool);
+
+const result = await MovementCommands.register(
+  {
+    movements: new PgMovementWriter(session),
+    stocks: new PgStockRepository(session),
+    // El catálogo de artículos es de otro módulo: el puerto lo implementa el paquete que lo posee.
+    articles: catalog,
+    minimums: new PgStockMinimumReader(session),
+    reservations: new PgReservationReader(session),
+    reservationWriter: new PgReservationWriter(session),
+    locations: new PgLocationDirectory(session),
+    unitOfWork: new PgUnitOfWork(session),
+  },
+  {
+    id: 'MOV-1',
+    articleId: 'ART-1',
+    reason: 'purchase',
+    originWarehouseId: null,
+    destinationWarehouseId: 'WH-1',
+    quantity: 5,
+    occurredAt: new Date('2026-01-15T10:00:00.000Z'),
+  },
+);
+
+if (result.status === 'recorded') {
+  const { items } = await MovementQueries.list(new PgMovementReader(session), { limit: 10, offset: 0 });
+  // items va en orden de registro: del movimiento más viejo al más nuevo, no por occurredAt.
+}
+
+await pool.end();
+```
+
+El registro abre su propia unidad de trabajo, así que las existencias, el movimiento y la reserva que
+el hecho salda se escriben juntos o no se escriben.
+
+## Comandos
+
+| Comando | Qué hace |
+| --- | --- |
+| `pnpm typecheck` | `tsc --noEmit` |
+| `pnpm build` | emite `dist/`; hay que construirlo antes de probar, porque las pruebas leen `dist/` |
+| `pnpm test` | `node scripts/run-tests.mjs` sobre `tests/**/*.test.mjs`, en serie |
+| `pnpm check` | en la raíz del monorepo: typecheck, build y test de todos los paquetes |

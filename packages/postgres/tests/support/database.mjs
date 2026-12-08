@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 
 import { Pool } from 'pg';
 
+import { ensureDatabase } from '../../scripts/ensure-database.mjs';
+
 // La base de los contratos es descartable: `schema.sql` la reconstruye entera y cada caso arranca
 // vacio. No hay datos que conservar y por eso no hay migraciones.
 const schemaFile = new URL('../../schema.sql', import.meta.url);
 
-export const databaseUrl =
-  process.env.DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/inventory_test';
+export const databaseUrl = ensureDatabase();
 
 let schemaApplied = false;
 
@@ -27,11 +28,8 @@ export async function ensureSchema(pool) {
   } catch (error) {
     throw new Error(
       `no se pudo aplicar schema.sql en ${databaseUrl}: ${error.message}\n` +
-        'Levanta un Postgres descartable, por ejemplo:\n' +
-        '  initdb -D /tmp/inventory-pg -U postgres --auth=trust\n' +
-        '  pg_ctl -D /tmp/inventory-pg -o "-p 55432 -c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp/inventory-pg" start\n' +
-        '  createdb -h 127.0.0.1 -p 55432 -U postgres inventory_test\n' +
-        'y exporta DATABASE_URL=postgres://postgres@127.0.0.1:55432/inventory_test',
+        'Define DATABASE_URL apuntando a una base descartable, o deja que el paquete levante la suya: ' +
+        'con el Postgres del sistema instalado, la primera corrida crea un cluster en /tmp/inventory-pg.',
       { cause: error },
     );
   }

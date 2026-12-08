@@ -31,6 +31,14 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **T5** — `design/postgres-schema/` con el diagrama ER, decisiones y mapa puerto → tabla, abierto en el canvas. Cubre S4. Commit propio.
 - **T6** — Verificación completa: 14 suites contra la base real, `pnpm check` de todo el monorepo, README del paquete y `docs/postgres-handoff.md` actualizado. Cubre S1-S5.
 
+| Tarea | Commits que la sostienen |
+| --- | --- |
+| T1 | `a33554a` — scaffolding, `schema.sql`, `PgSession`/`PgUnitOfWork` y el helper de pruebas |
+| T2 | `a8d9ffa` — almacén, ubicación y directorio con sus suites |
+| T3 | `8dcc2e5` — movimientos con `recorded_seq` e inserción idempotente por id |
+| T4 | `cb1245c` — existencias y mínimos; `d03e8f5` — reservas y el runner serial |
+| T5, T6 | quedan en los commits de cierre de la rama |
+
 ## Log
 
 - **L1** — "seguimos con postgrees, parte de todo vas a tener unndesing donde va a estar elmdiseño de la bd en una imagen con su diagrama. y no tienes que hacer migraciones la bd se puede reconstruir en caso de cmabioa poruqe aqui no hay datos ni informacion sensible"
@@ -39,3 +47,15 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   contraseña. Se levanta un clúster descartable propio con `initdb` en `/tmp/inventory-pg` sobre
   `127.0.0.1:55432`, autenticación `trust`, base `inventory_test`. Es efímero y no toca el clúster
   del sistema.
+- **L4** — El diseño quedó en `design/postgres-schema/`: `design.json` declara un artboard y
+  `01-esquema.html` lo implementa, con el diagrama entidad-relación de las seis tablas como SVG, las
+  seis decisiones del esquema y el mapa puerto → tabla. El artboard se eligió y se abrió en el canvas
+  de Gentle Design.
+- **L5** — La integración se hizo con tres writers en worktrees aislados, cada uno con su propia base
+  descartable: uno tomó almacén y ubicación (T2), otro movimientos (T3) y otro existencias, mínimos y
+  reservas (T4). El runner quedó serial (`--test-concurrency=1`) porque los casos truncan las tablas
+  de una única base. Resultado: 14 suites de contrato, 90 pruebas verdes contra el Postgres real, con
+  commits `a8d9ffa`, `8dcc2e5`, `cb1245c` y `d03e8f5`.
+- **L6** — Cierre documental: `packages/postgres/README.md` (construcción del adaptador, base,
+  contratos, mapa puerto → tabla, límites y ejemplo) y la actualización de `docs/postgres-handoff.md`,
+  que queda marcado como cumplido con sus decisiones abiertas resueltas.

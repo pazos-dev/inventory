@@ -1,5 +1,17 @@
 # Handoff: `packages/postgres`
 
+> **Estado: cumplido.** Este handoff se ejecutó en la rama `feat/postgres-adapter`: existe
+> `packages/postgres` (`@pazos-dev/inventory-postgres`), con `schema.sql` que reconstruye la base de
+> cero, `PgSession` / `PgUnitOfWork` y las clases de cada área implementando los puertos del motor
+> —todos salvo el catálogo de artículos, que es de otro módulo—. Pasa **14 suites de contrato y 90
+> pruebas** contra un Postgres real, con el esquema recién aplicado en cada caso, y el diseño de la
+> base vive en `design/postgres-schema/` (artboard `01-esquema.html`, con el diagrama ER). La base
+> decidida es el **Postgres local ya instalado**, con un clúster descartable en `/tmp/inventory-pg`
+> cuando no hay `DATABASE_URL`.
+>
+> Lo que sigue es el documento como se escribió: vale como historia. El esquema real y el detalle
+> vigente están en `packages/postgres/schema.sql` y `packages/postgres/README.md`.
+
 Este documento deja la sesión siguiente lista para escribir el adaptador de Postgres sin
 reconstruir contexto. Estado al momento de escribirlo: rama `feat/warehouse-crud`, 34 commits,
 358 tests verdes, `packages/core` completo.
@@ -114,12 +126,15 @@ propio `tests/*.test.mjs`, con `TRUNCATE` por caso.
 Ojo: `stockReaderContract` y `stockRepositoryContract` exigen el gancho `seedStocks`, y
 `stockMinimumReaderContract` exige `seedMinimums`; un adaptador de sólo lectura tiene que pasarlos.
 
-## Lo primero que hay que decidir en la sesión nueva
+## Lo primero que hay que decidir en la sesión nueva (ya decidido, ver arriba)
 
 **Con qué base correr los contratos.** Dos opciones:
 
 - `docker-compose.yml` en el repo con Postgres 16 y `DATABASE_URL` por defecto a `localhost`.
+  **Descartada:** no hay Docker en el repo.
 - Un `DATABASE_URL` de una base de pruebas que aporte el humano, sin Docker en el repo.
+  **Tomada:** el Postgres del sistema, y el paquete levanta su propio clúster descartable cuando la
+  variable falta.
 
 Sin una de las dos, el paquete se puede escribir pero no verificar, y un adaptador sin los
 contratos corriendo no es un adaptador terminado.
@@ -136,6 +151,8 @@ contratos corriendo no es un adaptador terminado.
 5. `PgStockMinimumReader/Writer`, `PgReservationReader/Writer`.
 6. `PgArticleCatalog` y `PgLocationDirectory` son **clientes de otros motores**, no tablas propias:
    decidir si van acá o en otro paquete.
+   **Tomada:** `PgLocationDirectory` va en este paquete, porque `location` es tabla del inventario;
+   `PgArticleCatalog` no se implementa acá, porque el catálogo es de otro módulo.
 7. Correr `pnpm check` con los 15 contratos contra la base real.
 
 ## Deuda anotada, no bloqueante
