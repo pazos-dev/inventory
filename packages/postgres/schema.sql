@@ -43,6 +43,7 @@ create table movement (
   destination_location_id  text references location (id) on delete restrict,
   quantity                 integer not null check (quantity > 0),
   occurred_at              timestamptz not null,
+  check (origin_warehouse_id is not null or destination_warehouse_id is not null),
   -- Orden en que los hechos se aceptaron. `MovementReader.list` promete ese orden, no `occurred_at`,
   -- y la reconstruccion de existencias depende de el.
   recorded_seq             bigserial not null unique
@@ -78,6 +79,7 @@ create table reservation (
   expires_at   timestamptz
 );
 
+create index stock_location on stock (location_id) where location_id is not null;
 create index reservation_active_pair on reservation (article_id, warehouse_id) where status = 'active';
 create index reservation_reference on reservation (reference);
 create index movement_reference on movement (reference);

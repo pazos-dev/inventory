@@ -33,14 +33,39 @@ function valuesOf(stocks: readonly Stock[]): unknown[] {
   ]);
 }
 
+/** La identidad de la existencia, con el lote y la ubicacion nulos adentro. */
+function identityOf(stock: Stock): string {
+  return JSON.stringify([
+    stock.articleId.value,
+    stock.warehouseId.value,
+    stock.lotId?.value ?? null,
+    stock.locationId?.value ?? null,
+  ]);
+}
+
+function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
+  const byIdentity = new Map<string, Stock>();
+
+  for (const stock of stocks) {
+    byIdentity.set(identityOf(stock), stock);
+  }
+
+  return [...byIdentity.values()];
+}
+
 /** La existencia es la proyeccion del historial: se escribe en lote y la reconstruccion la reemplaza. */
 export class PgStockRepository extends PgStockReader implements StockRepository {
   async saveMany(stocks: readonly Stock[]): Promise<void> {
-    if (stocks.length === 0) {
+    // Un lote puede traer la misma identidad dos veces y un solo `insert ... on conflict` no puede
+    // tocar la misma fila dos veces (Postgres responde 21000): se escribe una vez, con la ultima
+    // cantidad, que es lo mismo que dejaria escribirlas en orden.
+    const distinct = distinctByIdentity(stocks);
+
+    if (distinct.length === 0) {
       return;
     }
 
-    await this.session.query(upsertSql(stocks.length), valuesOf(stocks));
+    await this.session.query(upsertSql(distinct.length), valuesOf(distinct));
   }
 
   async replaceAll(stocks: readonly Stock[]): Promise<void> {

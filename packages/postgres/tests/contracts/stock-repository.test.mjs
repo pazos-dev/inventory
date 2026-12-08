@@ -96,3 +96,21 @@ test('replaceAll runs inside the transaction the caller opened', async () => {
   assert.equal(found[0]?.lotId?.value, 'LOT-1');
   assert.equal(found[0]?.quantity.value, 5);
 });
+
+test('saveMany writes one row when the batch repeats an identity', async () => {
+  await resetDatabase(pool);
+  await seedParents();
+  const repository = new PgStockRepository(session);
+
+  // Un solo `insert ... on conflict` no puede tocar la misma fila dos veces: el lote se escribe una
+  // vez y la cantidad que queda es la ultima, que es lo mismo que dejaria escribirlas en orden.
+  await repository.saveMany([stock(null, 5), stock('LOT-1', 7), stock(null, 9)]);
+
+  const found = await repository.findByArticle(article);
+  const byLot = found.map((each) => [each.lotId?.value ?? null, each.quantity.value]);
+
+  assert.deepEqual(byLot.sort(), [
+    [null, 9],
+    ['LOT-1', 7],
+  ]);
+});

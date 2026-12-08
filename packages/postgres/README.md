@@ -75,7 +75,7 @@ psql "$DATABASE_URL" -f schema.sql
 
 Deja la base como nueva: el archivo empieza con `drop table ... cascade` y crea las seis tablas
 (`warehouse`, `location`, `movement`, `stock`, `stock_minimum`, `reservation`) con sus claves
-foráneas, sus `check` y sus cuatro índices. Volver a correrlo no pide ningún paso previo.
+foráneas, sus `check` y sus cinco índices. Volver a correrlo no pide ningún paso previo.
 
 Las pruebas hacen lo mismo por su cuenta: aplican el esquema una vez por proceso y, antes de cada
 caso, dejan las tablas vacías con
@@ -106,7 +106,7 @@ o la que diga `DATABASE_URL`.
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
 motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
-recién aplicado en cada caso. Son **14 suites y 90 pruebas**:
+recién aplicado en cada caso. Son **14 suites y 91 pruebas**:
 
 | Área | Suites | Archivo |
 | --- | --- | --- |

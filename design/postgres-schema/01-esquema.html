@@ -308,7 +308,7 @@
       <li><strong>6</strong>tablas</li>
       <li><strong>6</strong>decisiones</li>
       <li><strong>14</strong>suites</li>
-      <li><strong>90</strong>pruebas</li>
+      <li><strong>91</strong>pruebas</li>
     </ul>
   </header>
 
@@ -461,8 +461,8 @@
 
         <!-- stock -->
         <g>
-          <rect class="card" x="430" y="270" width="290" height="195" rx="10"></rect>
-          <rect class="accent-proyeccion" x="430" y="270" width="4" height="195" rx="2"></rect>
+          <rect class="card" x="430" y="270" width="290" height="208" rx="10"></rect>
+          <rect class="accent-proyeccion" x="430" y="270" width="4" height="208" rx="2"></rect>
           <text class="tname" x="448" y="294">stock</text>
           <text class="trole" x="448" y="308">proyección</text>
           <line class="rule" x1="430" y1="306" x2="720" y2="306"></line>
@@ -489,6 +489,7 @@
           <text class="foot" x="448" y="432">UQ NULLS NOT DISTINCT</text>
           <text class="foot" x="448" y="445">(article_id, warehouse_id,</text>
           <text class="foot" x="448" y="458">lot_id, location_id) · upsert</text>
+          <text class="foot" x="448" y="471">IDX stock_location (location_id)</text>
         </g>
 
         <!-- reservation -->
@@ -746,7 +747,7 @@
         <p class="kicker"><span class="tag ok">verde</span></p>
         <h3>14 suites de contrato</h3>
         <p>Almacén, ubicación y su directorio; movimientos; existencias, mínimos y reservas; unidad de
-          trabajo. 90 pruebas en total, corridas en serie porque cada caso trunca las tablas.</p>
+          trabajo. 91 pruebas en total, corridas en serie porque cada caso trunca las tablas.</p>
       </article>
       <article class="decision">
         <p class="kicker"><span class="tag out">fuera</span></p>
@@ -766,7 +767,7 @@
 
   <footer class="foot">
     <span>Diseño del esquema de <span class="mono">packages/postgres</span> · feature <span class="mono">odd/tasks/postgres-adapter.md</span></span>
-    <span class="mono">6 tablas · 4 índices · 14 suites · 90 pruebas</span>
+    <span class="mono">6 tablas · 5 índices · 14 suites · 91 pruebas</span>
   </footer>
 
 </div>

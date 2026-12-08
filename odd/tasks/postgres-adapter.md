@@ -54,7 +54,7 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **L5** — La integración se hizo con tres writers en worktrees aislados, cada uno con su propia base
   descartable: uno tomó almacén y ubicación (T2), otro movimientos (T3) y otro existencias, mínimos y
   reservas (T4). El runner quedó serial (`--test-concurrency=1`) porque los casos truncan las tablas
-  de una única base. Resultado: 14 suites de contrato, 90 pruebas verdes contra el Postgres real, con
+  de una única base. Resultado: 14 suites de contrato, 91 pruebas verdes contra el Postgres real, con
   commits `a8d9ffa`, `8dcc2e5`, `cb1245c` y `d03e8f5`.
 - **L6** — Cierre documental: `packages/postgres/README.md` (construcción del adaptador, base,
   contratos, mapa puerto → tabla, límites y ejemplo) y la actualización de `docs/postgres-handoff.md`,

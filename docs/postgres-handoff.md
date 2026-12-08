@@ -3,7 +3,7 @@
 > **Estado: cumplido.** Este handoff se ejecutó en la rama `feat/postgres-adapter`: existe
 > `packages/postgres` (`@pazos-dev/inventory-postgres`), con `schema.sql` que reconstruye la base de
 > cero, `PgSession` / `PgUnitOfWork` y las clases de cada área implementando los puertos del motor
-> —todos salvo el catálogo de artículos, que es de otro módulo—. Pasa **14 suites de contrato y 90
+> —todos salvo el catálogo de artículos, que es de otro módulo—. Pasa **14 suites de contrato y 91
 > pruebas** contra un Postgres real, con el esquema recién aplicado en cada caso, y el diseño de la
 > base vive en `design/postgres-schema/` (artboard `01-esquema.html`, con el diagrama ER). La base
 > decidida es el **Postgres local ya instalado**, con un clúster descartable en `/tmp/inventory-pg`
