@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Esquema Postgres del inventario</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --surface: #ffffff;
+    --ink: #14161a;
+    --muted: #5b6470;
+    --line: #dfe3e8;
+    --line-strong: #c3cad3;
+    --slate: #334155;
+    --teal: #0f766e;
+    --amber: #a16207;
+    --indigo: #3730a3;
+    --violet: #6d28d9;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  .board {
+    width: 1440px;
+    margin: 0 auto;
+    padding: 56px 80px 72px;
+  }
+
+  header.head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 40px;
+    padding-bottom: 24px;
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  h1 {
+    margin: 6px 0 8px;
+    font-size: 32px;
+    line-height: 1.15;
+    letter-spacing: -0.015em;
+    font-weight: 650;
+  }
+
+  .lede {
+    margin: 0;
+    max-width: 620px;
+    color: var(--muted);
+  }
+
+  .facts {
+    display: flex;
+    gap: 28px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    text-align: right;
+  }
+
+  .facts strong {
+    display: block;
+    font-family: var(--sans);
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.2;
+  }
+
+  section { margin-top: 44px; }
+
+  h2 {
+    margin: 0 0 4px;
+    font-size: 19px;
+    font-weight: 620;
+    letter-spacing: -0.01em;
+  }
+
+  .h2-note {
+    margin: 0 0 20px;
+    color: var(--muted);
+    max-width: 760px;
+  }
+
+  /* ---------- diagrama ---------- */
+
+  .figure {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 18px 10px;
+  }
+
+  .figure svg { display: block; width: 100%; height: auto; }
+
+  figcaption {
+    padding: 8px 6px 6px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--line);
+    margin-top: 10px;
+  }
+
+  svg .card { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.2; }
+  svg .accent-ancla { fill: var(--slate); }
+  svg .accent-ubicacion { fill: var(--teal); }
+  svg .accent-hecho { fill: var(--amber); }
+  svg .accent-proyeccion { fill: var(--indigo); }
+  svg .accent-ciclo { fill: var(--violet); }
+
+  svg .tname { font-family: var(--mono); font-size: 12.5px; font-weight: 650; fill: var(--ink); }
+  svg .trole { font-family: var(--mono); font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; fill: var(--muted); }
+  svg .rule { stroke: var(--line); stroke-width: 1; }
+  svg .c { font-family: var(--mono); font-size: 11px; fill: var(--ink); }
+  svg .c-muted { font-family: var(--mono); font-size: 11px; fill: var(--muted); }
+  svg .t { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
+  svg .foot { font-family: var(--mono); font-size: 9.5px; fill: var(--muted); }
+
+  svg .pill-pk { fill: var(--ink); }
+  svg .pill-pk-t { font-family: var(--mono); font-size: 8.5px; font-weight: 700; fill: #fff; letter-spacing: 0.04em; }
+  svg .pill-fk { fill: none; stroke: var(--slate); stroke-width: 1; }
+  svg .pill-fk-t { font-family: var(--mono); font-size: 8.5px; font-weight: 700; fill: var(--slate); }
+  svg .pill-uq { fill: none; stroke: var(--amber); stroke-width: 1; }
+  svg .pill-uq-t { font-family: var(--mono); font-size: 8.5px; font-weight: 700; fill: var(--amber); }
+  svg .pill-chk { fill: none; stroke: var(--line-strong); stroke-width: 1; }
+  svg .pill-chk-t { font-family: var(--mono); font-size: 8.5px; font-weight: 700; fill: var(--muted); }
+
+  svg .edge-warehouse { fill: none; stroke: var(--slate); stroke-width: 1.6; }
+  svg .edge-location { fill: none; stroke: var(--teal); stroke-width: 1.6; }
+  svg .casing { fill: none; stroke: var(--surface); stroke-width: 6; }
+  svg .elabel {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    fill: var(--muted);
+    paint-order: stroke;
+    stroke: var(--surface);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+  }
+
+  .note-box { fill: #fbfaf6; stroke: var(--line-strong); stroke-width: 1.2; }
+  .note-title { font-family: var(--sans); font-size: 12px; font-weight: 650; fill: var(--ink); }
+  .note-body { font-family: var(--sans); font-size: 10.5px; fill: var(--muted); }
+  .note-code { font-family: var(--mono); font-size: 10px; fill: var(--ink); }
+
+  /* ---------- decisiones ---------- */
+
+  .decisions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+
+  .decision {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .decision h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 640;
+    letter-spacing: -0.005em;
+  }
+
+  .decision p { margin: 0; color: var(--muted); font-size: 12.5px; }
+
+  .decision .kicker {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .decision code, .mono {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: #f2f4f7;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .decision .why {
+    border-top: 1px dashed var(--line);
+    padding-top: 8px;
+    font-size: 12px;
+  }
+
+  .decision .why b { color: var(--ink); font-weight: 600; }
+
+  /* ---------- tabla de puertos ---------- */
+
+  table.map {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    font-size: 13px;
+  }
+
+  table.map th {
+    text-align: left;
+    font-size: 10.5px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line-strong);
+    background: #fafbfc;
+  }
+
+  table.map td {
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+
+  table.map tr:last-child td { border-bottom: 0; }
+
+  table.map td.ports { font-family: var(--mono); font-size: 11.5px; }
+  table.map td.table-name { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+  table.map td.note { color: var(--muted); font-size: 12.5px; }
+
+  .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 1px 7px;
+    color: var(--muted);
+  }
+
+  .tag.ok { border-color: #99c7b8; color: #0f5f4d; }
+  .tag.out { border-color: #e0c9a0; color: #8a5a12; }
+
+  /* ---------- cierre ---------- */
+
+  footer.foot {
+    margin-top: 48px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line-strong);
+    display: flex;
+    justify-content: space-between;
+    gap: 32px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  footer.foot .mono { background: none; border: 0; padding: 0; font-size: 11.5px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="board">
+
+  <header class="head">
+    <div>
+      <p class="eyebrow">@pazos-dev/inventory-postgres · esquema físico</p>
+      <h1>La base del inventario</h1>
+      <p class="lede">
+        Seis tablas que guardan hechos, no decisiones: el historial de movimientos es la verdad y la
+        existencia es su proyección. Las reservas y los mínimos son datos con su propio ciclo de vida.
+      </p>
+    </div>
+    <ul class="facts">
+      <li><strong>6</strong>tablas</li>
+      <li><strong>6</strong>decisiones</li>
+      <li><strong>14</strong>suites</li>
+      <li><strong>90</strong>pruebas</li>
+    </ul>
+  </header>
+
+  <section aria-labelledby="figura">
+    <h2 id="figura">Diagrama entidad-relación</h2>
+    <p class="h2-note">
+      Las claves foráneas apuntan a <code class="mono">warehouse</code> y <code class="mono">location</code>;
+      <code class="mono">article_id</code> y <code class="mono">lot_id</code> no son claves foráneas porque el
+      artículo y el lote pertenecen a otro módulo: el inventario guarda su identificador, no su catálogo.
+    </p>
+
+    <figure class="figure">
+      <svg viewBox="0 0 1140 730" role="img" aria-labelledby="svgtitulo svgdesc">
+        <title id="svgtitulo">Diagrama entidad-relación de las seis tablas del inventario</title>
+        <desc id="svgdesc">
+          warehouse y location son las anclas. movement registra los hechos con su origen, destino,
+          cantidad e instante. stock y stock_minimum proyectan la existencia por artículo y almacén.
+          reservation guarda las reservas con su estado y vencimiento. Todas las relaciones son de uno
+          a muchos desde warehouse o desde location.
+        </desc>
+
+        <defs>
+          <marker id="arrow-warehouse" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#334155"></path>
+          </marker>
+          <marker id="arrow-location" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#0f766e"></path>
+          </marker>
+        </defs>
+
+        <!-- aristas primero, debajo de las tarjetas -->
+        <g aria-hidden="true">
+          <!-- warehouse -> location -->
+          <path class="edge-warehouse" d="M290,95 H382" marker-end="url(#arrow-warehouse)"></path>
+          <!-- warehouse -> movement (origen y destino) -->
+          <path class="edge-warehouse" d="M165,140 V262" marker-end="url(#arrow-warehouse)"></path>
+          <!-- tronco de warehouse hacia las proyecciones -->
+          <path class="edge-warehouse" d="M250,140 V228 H940"></path>
+          <path class="edge-warehouse" d="M575,228 V262" marker-end="url(#arrow-warehouse)"></path>
+          <path class="edge-warehouse" d="M735,228 V600 H726" marker-end="url(#arrow-warehouse)"></path>
+          <path class="edge-warehouse" d="M940,228 V262" marker-end="url(#arrow-warehouse)"></path>
+
+          <!-- location -> movement -->
+          <path class="edge-location" d="M390,180 H375 V320 H366" marker-end="url(#arrow-location)"></path>
+
+          <!-- location -> stock, con funda blanca para cruzar el tronco sin ambiguedad -->
+          <path class="casing" d="M520,208 V270"></path>
+          <path class="edge-location" d="M520,208 V262" marker-end="url(#arrow-location)"></path>
+
+          <!-- location -> reservation -->
+          <path class="casing" d="M760,150 V300"></path>
+          <path class="edge-location" d="M650,150 H760 V300 H784" marker-end="url(#arrow-location)"></path>
+
+          <text class="elabel" x="172" y="205">origen · destino</text>
+          <text class="elabel" x="600" y="221">warehouse_id</text>
+          <text class="elabel" x="380" y="252">origen · destino</text>
+          <text class="elabel" x="528" y="243">warehouse · location</text>
+          <text class="elabel" x="768" y="268">warehouse · location</text>
+        </g>
+
+        <!-- warehouse -->
+        <g>
+          <rect class="card" x="40" y="50" width="250" height="90" rx="10"></rect>
+          <rect class="accent-ancla" x="40" y="50" width="4" height="90" rx="2"></rect>
+          <text class="tname" x="58" y="74">warehouse</text>
+          <text class="trole" x="58" y="88">ancla</text>
+          <line class="rule" x1="40" y1="86" x2="290" y2="86"></line>
+          <text class="c" x="58" y="106">id</text>
+          <text class="t" x="160" y="106">text</text>
+          <rect class="pill-pk" x="248" y="95" width="24" height="13" rx="4"></rect>
+          <text class="pill-pk-t" x="260" y="104.5" text-anchor="middle">PK</text>
+          <text class="c" x="58" y="127">name</text>
+          <text class="t" x="160" y="127">text</text>
+        </g>
+
+        <!-- location -->
+        <g>
+          <rect class="card" x="390" y="50" width="260" height="158" rx="10"></rect>
+          <rect class="accent-ubicacion" x="390" y="50" width="4" height="158" rx="2"></rect>
+          <text class="tname" x="408" y="74">location</text>
+          <text class="trole" x="408" y="88">ancla</text>
+          <line class="rule" x1="390" y1="86" x2="650" y2="86"></line>
+          <text class="c" x="408" y="106">id</text>
+          <text class="t" x="530" y="106">text</text>
+          <rect class="pill-pk" x="608" y="95" width="24" height="13" rx="4"></rect>
+          <text class="pill-pk-t" x="620" y="104.5" text-anchor="middle">PK</text>
+          <text class="c" x="408" y="127">warehouse_id</text>
+          <text class="t" x="530" y="127">text</text>
+          <rect class="pill-fk" x="604" y="116" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="618" y="125.5" text-anchor="middle">FK</text>
+          <text class="c" x="408" y="148">segments</text>
+          <text class="t" x="530" y="148">text[]</text>
+          <text class="c" x="408" y="169">code</text>
+          <text class="t" x="530" y="169">text</text>
+          <text class="foot" x="408" y="186">UQ (warehouse_id, code)</text>
+          <text class="foot" x="408" y="199">code derivado de segments</text>
+        </g>
+
+        <!-- movement -->
+        <g>
+          <rect class="card" x="40" y="270" width="320" height="347" rx="10"></rect>
+          <rect class="accent-hecho" x="40" y="270" width="4" height="347" rx="2"></rect>
+          <text class="tname" x="58" y="294">movement</text>
+          <text class="trole" x="58" y="308">hecho · historial</text>
+          <line class="rule" x1="40" y1="306" x2="360" y2="306"></line>
+          <text class="c" x="58" y="326">id</text>
+          <text class="t" x="228" y="326">text</text>
+          <rect class="pill-pk" x="318" y="315" width="24" height="13" rx="4"></rect>
+          <text class="pill-pk-t" x="330" y="324.5" text-anchor="middle">PK</text>
+          <text class="c" x="58" y="347">article_id</text>
+          <text class="t" x="228" y="347">text</text>
+          <text class="c" x="58" y="368">reason</text>
+          <text class="t" x="228" y="368">text</text>
+          <rect class="pill-chk" x="312" y="357" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="327" y="366.5" text-anchor="middle">CHK</text>
+          <text class="c" x="58" y="389">reference</text>
+          <text class="t" x="228" y="389">text?</text>
+          <text class="c" x="58" y="410">origin_warehouse_id</text>
+          <text class="t" x="228" y="410">text?</text>
+          <rect class="pill-fk" x="314" y="399" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="328" y="408.5" text-anchor="middle">FK</text>
+          <text class="c" x="58" y="431">origin_lot_id</text>
+          <text class="t" x="228" y="431">text?</text>
+          <text class="c" x="58" y="452">origin_location_id</text>
+          <text class="t" x="228" y="452">text?</text>
+          <rect class="pill-fk" x="314" y="441" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="328" y="450.5" text-anchor="middle">FK</text>
+          <text class="c" x="58" y="473">destination_warehouse_id</text>
+          <text class="t" x="228" y="473">text?</text>
+          <rect class="pill-fk" x="314" y="462" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="328" y="471.5" text-anchor="middle">FK</text>
+          <text class="c" x="58" y="494">destination_lot_id</text>
+          <text class="t" x="228" y="494">text?</text>
+          <text class="c" x="58" y="515">destination_location_id</text>
+          <text class="t" x="228" y="515">text?</text>
+          <rect class="pill-fk" x="314" y="504" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="328" y="513.5" text-anchor="middle">FK</text>
+          <text class="c" x="58" y="536">quantity</text>
+          <text class="t" x="228" y="536">integer</text>
+          <rect class="pill-chk" x="312" y="525" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="327" y="534.5" text-anchor="middle">CHK</text>
+          <text class="c" x="58" y="557">occurred_at</text>
+          <text class="t" x="228" y="557">timestamptz</text>
+          <text class="c" x="58" y="578">recorded_seq</text>
+          <text class="t" x="228" y="578">bigint</text>
+          <rect class="pill-uq" x="314" y="567" width="28" height="13" rx="4"></rect>
+          <text class="pill-uq-t" x="328" y="576.5" text-anchor="middle">UQ</text>
+          <text class="foot" x="58" y="601">IDX movement_reference · IDX movement_article</text>
+        </g>
+
+        <!-- stock -->
+        <g>
+          <rect class="card" x="430" y="270" width="290" height="195" rx="10"></rect>
+          <rect class="accent-proyeccion" x="430" y="270" width="4" height="195" rx="2"></rect>
+          <text class="tname" x="448" y="294">stock</text>
+          <text class="trole" x="448" y="308">proyección</text>
+          <line class="rule" x1="430" y1="306" x2="720" y2="306"></line>
+          <text class="c" x="448" y="326">article_id</text>
+          <text class="t" x="600" y="326">text</text>
+          <rect class="pill-uq" x="678" y="315" width="28" height="13" rx="4"></rect>
+          <text class="pill-uq-t" x="692" y="324.5" text-anchor="middle">UQ</text>
+          <text class="c" x="448" y="347">warehouse_id</text>
+          <text class="t" x="600" y="347">text</text>
+          <rect class="pill-fk" x="678" y="336" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="692" y="345.5" text-anchor="middle">FK</text>
+          <text class="c" x="448" y="368">lot_id</text>
+          <text class="t" x="600" y="368">text?</text>
+          <rect class="pill-uq" x="678" y="357" width="28" height="13" rx="4"></rect>
+          <text class="pill-uq-t" x="692" y="366.5" text-anchor="middle">UQ</text>
+          <text class="c" x="448" y="389">location_id</text>
+          <text class="t" x="600" y="389">text?</text>
+          <rect class="pill-fk" x="678" y="378" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="692" y="387.5" text-anchor="middle">FK</text>
+          <text class="c" x="448" y="410">quantity</text>
+          <text class="t" x="600" y="410">integer</text>
+          <rect class="pill-chk" x="676" y="399" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="691" y="408.5" text-anchor="middle">CHK</text>
+          <text class="foot" x="448" y="432">UQ NULLS NOT DISTINCT</text>
+          <text class="foot" x="448" y="445">(article_id, warehouse_id,</text>
+          <text class="foot" x="448" y="458">lot_id, location_id) · upsert</text>
+        </g>
+
+        <!-- reservation -->
+        <g>
+          <rect class="card" x="790" y="270" width="300" height="262" rx="10"></rect>
+          <rect class="accent-ciclo" x="790" y="270" width="4" height="262" rx="2"></rect>
+          <text class="tname" x="808" y="294">reservation</text>
+          <text class="trole" x="808" y="308">ciclo de vida</text>
+          <line class="rule" x1="790" y1="306" x2="1090" y2="306"></line>
+          <text class="c" x="808" y="326">id</text>
+          <text class="t" x="960" y="326">text</text>
+          <rect class="pill-pk" x="1048" y="315" width="24" height="13" rx="4"></rect>
+          <text class="pill-pk-t" x="1060" y="324.5" text-anchor="middle">PK</text>
+          <text class="c" x="808" y="347">article_id</text>
+          <text class="t" x="960" y="347">text</text>
+          <text class="c" x="808" y="368">warehouse_id</text>
+          <text class="t" x="960" y="368">text</text>
+          <rect class="pill-fk" x="1044" y="357" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="1058" y="366.5" text-anchor="middle">FK</text>
+          <text class="c" x="808" y="389">lot_id</text>
+          <text class="t" x="960" y="389">text?</text>
+          <text class="c" x="808" y="410">location_id</text>
+          <text class="t" x="960" y="410">text?</text>
+          <rect class="pill-fk" x="1044" y="399" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="1058" y="408.5" text-anchor="middle">FK</text>
+          <text class="c" x="808" y="431">quantity</text>
+          <text class="t" x="960" y="431">integer</text>
+          <rect class="pill-chk" x="1042" y="420" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="1057" y="429.5" text-anchor="middle">CHK</text>
+          <text class="c" x="808" y="452">status</text>
+          <text class="t" x="960" y="452">text</text>
+          <rect class="pill-chk" x="1042" y="441" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="1057" y="450.5" text-anchor="middle">CHK</text>
+          <text class="c" x="808" y="473">reference</text>
+          <text class="t" x="960" y="473">text</text>
+          <text class="c" x="808" y="494">expires_at</text>
+          <text class="t" x="960" y="494">timestamptz?</text>
+          <text class="foot" x="808" y="512">IDX reservation_active_pair (solo active)</text>
+          <text class="foot" x="808" y="525">IDX reservation_reference</text>
+        </g>
+
+        <!-- stock_minimum -->
+        <g>
+          <rect class="card" x="430" y="540" width="290" height="150" rx="10"></rect>
+          <rect class="accent-proyeccion" x="430" y="540" width="4" height="150" rx="2"></rect>
+          <text class="tname" x="448" y="564">stock_minimum</text>
+          <text class="trole" x="448" y="578">umbral</text>
+          <line class="rule" x1="430" y1="576" x2="720" y2="576"></line>
+          <text class="c" x="448" y="596">article_id</text>
+          <text class="t" x="600" y="596">text</text>
+          <rect class="pill-pk" x="678" y="585" width="24" height="13" rx="4"></rect>
+          <text class="pill-pk-t" x="690" y="594.5" text-anchor="middle">PK</text>
+          <text class="c" x="448" y="617">warehouse_id</text>
+          <text class="t" x="600" y="617">text</text>
+          <rect class="pill-fk" x="678" y="606" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="692" y="615.5" text-anchor="middle">FK</text>
+          <text class="c" x="448" y="638">minimum</text>
+          <text class="t" x="600" y="638">integer?</text>
+          <rect class="pill-chk" x="676" y="627" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="691" y="636.5" text-anchor="middle">CHK</text>
+          <text class="foot" x="448" y="662">PK (article_id, warehouse_id)</text>
+          <text class="foot" x="448" y="675">null = sin umbral</text>
+        </g>
+
+        <!-- leyenda -->
+        <g>
+          <text class="note-title" x="40" y="650">Leyenda</text>
+          <rect class="pill-pk" x="40" y="660" width="24" height="13" rx="4"></rect>
+          <text class="pill-pk-t" x="52" y="669.5" text-anchor="middle">PK</text>
+          <text class="note-body" x="72" y="670">clave primaria</text>
+          <rect class="pill-fk" x="170" y="660" width="28" height="13" rx="4"></rect>
+          <text class="pill-fk-t" x="184" y="669.5" text-anchor="middle">FK</text>
+          <text class="note-body" x="206" y="670">referencia a warehouse o location</text>
+          <rect class="pill-uq" x="40" y="682" width="24" height="13" rx="4"></rect>
+          <text class="pill-uq-t" x="52" y="691.5" text-anchor="middle">UQ</text>
+          <text class="note-body" x="72" y="692">parte del índice único</text>
+          <rect class="pill-chk" x="170" y="682" width="30" height="13" rx="4"></rect>
+          <text class="pill-chk-t" x="185" y="691.5" text-anchor="middle">CHK</text>
+          <text class="note-body" x="206" y="692">CHECK en la base</text>
+          <text class="note-body" x="40" y="712"><tspan class="note-code">?</tspan> admite null · arista gris: warehouse · arista verde: location · toda arista es 1 → N</text>
+        </g>
+
+        <!-- nota de reconstruccion -->
+        <g>
+          <rect class="note-box" x="790" y="540" width="300" height="137" rx="12"></rect>
+          <text class="note-title" x="810" y="566">Sin migraciones</text>
+          <text class="note-body" x="810" y="586">La base no guarda nada que no se reconstruya</text>
+          <text class="note-body" x="810" y="601">desde el historial, así que el esquema se tira y</text>
+          <text class="note-body" x="810" y="616">se vuelve a crear entero:</text>
+          <text class="note-code" x="810" y="638">psql "$DATABASE_URL" -f schema.sql</text>
+          <text class="note-body" x="810" y="660">Requiere Postgres 15 o superior por</text>
+          <text class="note-code" x="810" y="672">UNIQUE NULLS NOT DISTINCT</text>
+        </g>
+      </svg>
+      <figcaption>
+        Figura 1 — esquema físico tal como lo crea <span class="mono">packages/postgres/schema.sql</span>.
+        Las dos referencias dobles de <span class="mono">movement</span> son el origen y el destino:
+        la identidad completa del par nunca coincide, así que no hay auto-transferencia.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="decisiones">
+    <h2 id="decisiones">Seis decisiones que el diagrama no dice</h2>
+    <p class="h2-note">
+      Cada una resuelve un caso que el modelo permite y una implementación ingenua rompe. Van en el
+      esquema porque la base es la última defensa, no el lugar donde se decide.
+    </p>
+
+    <div class="decisions">
+      <article class="decision">
+        <p class="kicker">identidad</p>
+        <h3>El lote nulo también es una identidad</h3>
+        <p>
+          La existencia de un artículo sin lote se guarda con <code>lot_id</code> en nulo. Sin
+          <code>UNIQUE NULLS NOT DISTINCT</code>, dos filas nulas no chocan y el mismo artículo puede
+          quedar dos veces.
+        </p>
+        <p class="why"><b>Consecuencia:</b> el upsert nombra ese índice tal cual. Ningún centinela
+          (<code>''</code>, <code>'-'</code>) reemplaza al nulo.</p>
+      </article>
+
+      <article class="decision">
+        <p class="kicker">orden</p>
+        <h3>La secuencia de registro, no el instante</h3>
+        <p>
+          Dos movimientos pueden compartir <code>occurred_at</code> o llegar fuera de orden. El
+          contrato del lector promete el orden en que los hechos se aceptaron, y eso no se puede
+          deducir de una fecha.
+        </p>
+        <p class="why"><b>Consecuencia:</b> <code>recorded_seq bigserial</code> ordena las lecturas y
+          pagina el historial por artículo sin repetir ni saltear filas.</p>
+      </article>
+
+      <article class="decision">
+        <p class="kicker">idempotencia</p>
+        <h3>La restricción decide, no una lectura previa</h3>
+        <p>
+          Entre «consulto si existe» e «inserto» cabe otro registrador del mismo hecho. La escritura
+          va primero y el conflicto la resuelve el índice de la clave primaria.
+        </p>
+        <p class="why"><b>Consecuencia:</b> <code>insert … on conflict (id) do nothing</code> y, solo
+          cuando no insertó, se lee el guardado y se responde <code>alreadyRecorded</code>.</p>
+      </article>
+
+      <article class="decision">
+        <p class="kicker">aislamiento</p>
+        <h3>La reconstrucción necesita una foto</h3>
+        <p>
+          Reconstruir existencias es leer todo el historial y reescribir la proyección. Con el
+          historial creciendo durante la lectura, el resultado no corresponde a ningún instante.
+        </p>
+        <p class="why"><b>Consecuencia:</b> <code>isolation: 'snapshot'</code> se traduce a
+          <code>BEGIN ISOLATION LEVEL REPEATABLE READ</code>; el cliente activo viaja por
+          <code>AsyncLocalStorage</code> porque los puertos no exponen un handle de transacción.</p>
+      </article>
+
+      <article class="decision">
+        <p class="kicker">esquema</p>
+        <h3>El esquema se reconstruye, no se migra</h3>
+        <p>
+          No hay datos que conservar ni información sensible: un cambio de esquema es un
+          <code>schema.sql</code> nuevo y una base nueva. Una migración acá sería otra cosa que
+          mantener.
+        </p>
+        <p class="why"><b>Consecuencia:</b> <code>schema.sql</code> empieza con <code>drop table</code>
+          y los contratos lo aplican por corrida; sin base no hay adaptador verificado.</p>
+      </article>
+
+      <article class="decision">
+        <p class="kicker">límites</p>
+        <h3>El artículo no vive acá</h3>
+        <p>
+          <code>article_id</code> y <code>lot_id</code> son identificadores opacos: el catálogo de
+          artículos es de otro módulo. Una clave foránea inventada acá ataría dos modelos que no se
+          conocen.
+        </p>
+        <p class="why"><b>Consecuencia:</b> <code>articleCatalogContract</code> queda fuera de las 14
+          suites que este paquete pasa; <code>locationDirectory</code> sí entra porque
+          <code>location</code> es tabla propia.</p>
+      </article>
+    </div>
+  </section>
+
+  <section aria-labelledby="puertos">
+    <h2 id="puertos">Del puerto del motor a la tabla</h2>
+    <p class="h2-note">
+      Los puertos viven en <span class="mono">@pazos-dev/inventory-core</span> y no saben que existe
+      Postgres. Esta es la correspondencia que el adaptador tiene que sostener.
+    </p>
+
+    <table class="map">
+      <thead>
+        <tr>
+          <th scope="col">Puerto del core</th>
+          <th scope="col">Tabla</th>
+          <th scope="col">Lo que el adaptador no puede perder</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="ports">WarehouseReader · WarehouseWriter</td>
+          <td class="table-name">warehouse</td>
+          <td class="note"><code>insert</code> responde <code>idTaken</code> con la fila guardada;
+            <code>delete</code> responde si borró.</td>
+        </tr>
+        <tr>
+          <td class="ports">LocationReader · LocationWriter · LocationDirectory</td>
+          <td class="table-name">location</td>
+          <td class="note">El almacén de una ubicación no se muda; <code>existsIn</code> es falso si el
+            par no coincide.</td>
+        </tr>
+        <tr>
+          <td class="ports">MovementReader · MovementWriter</td>
+          <td class="table-name">movement</td>
+          <td class="note"><code>list</code> en orden de registro; <code>findByArticle</code> estable
+            entre páginas; la repetición no pisa el hecho guardado.</td>
+        </tr>
+        <tr>
+          <td class="ports">StockReader · StockRepository</td>
+          <td class="table-name">stock</td>
+          <td class="note"><code>findByPairs</code> en un solo viaje; <code>saveMany</code> solo
+            upsert; <code>replaceAll</code> deja exactamente lo que recibió.</td>
+        </tr>
+        <tr>
+          <td class="ports">StockMinimumReader · StockMinimumWriter</td>
+          <td class="table-name">stock_minimum</td>
+          <td class="note"><code>0</code> se normaliza a nulo en el dominio; <code>remove</code> es
+            idempotente.</td>
+        </tr>
+        <tr>
+          <td class="ports">ReservationReader · ReservationWriter</td>
+          <td class="table-name">reservation</td>
+          <td class="note"><code>findActiveFor</code> solo ve <code>active</code>;
+            <code>updateStatus</code> responde si el id existe, no si cambió.</td>
+        </tr>
+        <tr>
+          <td class="ports">UnitOfWork</td>
+          <td class="table-name">conexión</td>
+          <td class="note"><code>run</code> abre una transacción, traduce
+            <code>snapshot</code> y deja el trabajo adentro de ella.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-labelledby="contratos">
+    <h2 id="contratos">Qué está verificado</h2>
+    <p class="h2-note">
+      El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de
+      contrato del motor, contra una base real y con el esquema recién aplicado por caso.
+    </p>
+    <div class="decisions">
+      <article class="decision">
+        <p class="kicker"><span class="tag ok">verde</span></p>
+        <h3>14 suites de contrato</h3>
+        <p>Almacén, ubicación y su directorio; movimientos; existencias, mínimos y reservas; unidad de
+          trabajo. 90 pruebas en total, corridas en serie porque cada caso trunca las tablas.</p>
+      </article>
+      <article class="decision">
+        <p class="kicker"><span class="tag out">fuera</span></p>
+        <h3>articleCatalog</h3>
+        <p>El catálogo de artículos es de otro módulo. El adaptador guarda el identificador y no
+          promete describirlo: la política de lote la decide el motor que sí es dueño del artículo.</p>
+      </article>
+      <article class="decision">
+        <p class="kicker">base</p>
+        <h3>Postgres 15 o superior</h3>
+        <p>El mínimo lo impone <code>UNIQUE NULLS NOT DISTINCT</code>. Sin <code>DATABASE_URL</code>, la
+          primera corrida levanta un clúster descartable en <code>/tmp/inventory-pg</code> y no toca el
+          de la máquina.</p>
+      </article>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>Diseño del esquema de <span class="mono">packages/postgres</span> · feature <span class="mono">odd/tasks/postgres-adapter.md</span></span>
+    <span class="mono">6 tablas · 4 índices · 14 suites · 90 pruebas</span>
+  </footer>
+
+</div>
+</body>
+</html>
