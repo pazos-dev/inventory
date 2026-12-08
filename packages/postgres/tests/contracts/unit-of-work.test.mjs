@@ -80,45 +80,28 @@ test('a nested unit of work joins the outer transaction', async () => {
   );
 });
 
-test('concurrent snapshot unit of works run on their own snapshot', async () => {
+test('two concurrent unit of works run one after the other', async () => {
   await resetDatabase(pool);
 
-  let secondRead;
-  const readBySecond = new Promise((resolve) => {
-    secondRead = resolve;
-  });
-  let secondFinished;
-  const secondDone = new Promise((resolve) => {
-    secondFinished = resolve;
-  });
-
-  // Las dos piden `snapshot`, asi que la foto de cada una se fija en su primer statement y el orden
-  // de los commits deja de importar: la primera nunca puede ver la fila de la segunda.
+  let secondStarted = false;
   const [first, second] = await Promise.all([
-    unitOfWork.run(
-      async () => {
-        await session.query("insert into warehouse (id, name) values ('a', 'Alfa')");
-        await readBySecond;
-        await secondDone;
-        const { rows } = await session.query('select id from warehouse order by id');
-        return rows.map((row) => row.id);
-      },
-      { isolation: 'snapshot' },
-    ),
-    unitOfWork.run(
-      async () => {
-        await session.query("insert into warehouse (id, name) values ('b', 'Beta')");
-        const { rows } = await session.query('select id from warehouse order by id');
-        secondRead();
-        secondFinished();
-        return rows.map((row) => row.id);
-      },
-      { isolation: 'snapshot' },
-    ),
+    unitOfWork.run(async () => {
+      await session.query("insert into warehouse (id, name) values ('a', 'Alfa')");
+      // Si las dos corrieran a la vez, la segunda ya habria leido antes de este commit.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return 'slept';
+    }),
+    unitOfWork.run(async () => {
+      secondStarted = true;
+      const { rows } = await session.query('select id from warehouse order by id');
+      return rows.map((row) => row.id);
+    }),
   ]);
 
-  assert.deepEqual(first, ['a']);
-  assert.deepEqual(second, ['b']);
+  // La segunda transaccion no empezo hasta que la primera commiteo: ve su fila y no hay solapamiento.
+  assert.equal(first, 'slept');
+  assert.equal(secondStarted, true);
+  assert.deepEqual(second, ['a']);
 });
 
 test('a nested snapshot unit of work refuses a transaction that is not a snapshot', async () => {

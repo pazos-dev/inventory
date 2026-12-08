@@ -14,7 +14,7 @@ type OpenTransaction = {
  * Los puertos del motor no reciben un handle de transaccion, asi que el cliente activo viaja por
  * `AsyncLocalStorage`: un repositorio consulta la sesion y queda adentro de la transaccion que
  * abrio `PgUnitOfWork`, sin tocar el contrato de los puertos. Cada transaccion tiene su propio
- * cliente, asi que dos corridas concurrentes no se ven entre si.
+ * cliente; `PgUnitOfWork` las abre de a una, asi que la foto de una no se cruza con la de otra.
  */
 export class PgSession {
   readonly #pool: Pool;
@@ -37,6 +37,11 @@ export class PgSession {
     const { client } = open;
 
     return values === undefined ? client.query<R>(text) : client.query<R>(text, values);
+  }
+
+  /** Si el trabajo que corre ahora esta adentro de una transaccion de esta sesion. */
+  isOpen(): boolean {
+    return this.#open.getStore() !== undefined;
   }
 
   /**

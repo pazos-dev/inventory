@@ -55,7 +55,9 @@ si no, consulta con el `pool`.
 
 `transaction` pide un cliente al `pool`, lo pone en el contexto y lo devuelve en el `finally` —aunque
 el `commit` falle, o el pool se queda sin conexiones después de unos cuantos errores—. Cada
-transacción tiene su propio cliente, así que dos corridas concurrentes no se ven entre sí.
+transacción tiene su propio cliente, y la unidad de trabajo las abre **de a una**: el núcleo ya
+asume esa serialización en sus pruebas, y sin ella dos registros leen la misma existencia y uno pisa
+al otro.
 
 **Una transacción anidada se une a la de afuera** en vez de abrir otra: no hay handle que pasar por el
 puerto, así que dos transacciones en la misma pila serían dos bases distintas para el mismo trabajo.
