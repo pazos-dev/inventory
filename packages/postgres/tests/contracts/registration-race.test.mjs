@@ -87,7 +87,16 @@ function synchronizeInserts(writers) {
 
   return writers.map((writer) => ({
     insert: async (movement) => {
-      const insertion = await writer.insert(movement);
+      let insertion;
+
+      try {
+        insertion = await writer.insert(movement);
+      } catch (error) {
+        // Un fallo de un registro no puede dejar al otro esperando una cita que ya no va a llegar:
+        // el caso tiene que fallar rapido, no colgar la suite.
+        release();
+        throw error;
+      }
 
       arrived += 1;
       if (arrived === writers.length) {

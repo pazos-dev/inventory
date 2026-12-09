@@ -11,6 +11,7 @@ const other = createPool();
 
 after(async () => {
   await pool.end();
+  await other.end();
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -74,6 +75,9 @@ test('the pair lock keeps a second transaction waiting until the first one ends'
   );
 });
 
+// El orden se ordena adentro de una llamada, que es como la usa el registro: un movimiento lleva sus
+// pares de una vez. Este caso no parte cada toma en dos llamadas a proposito: dos llamadas sueltas en
+// orden inverso se cruzan aunque cada una ordene su propia lista, y eso no es lo que el puerto promete.
 test('two transactions locking the same two pairs in opposite input order do not deadlock', async () => {
   const one = new PgSession(pool);
   const otherSession = new PgSession(other);
