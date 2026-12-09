@@ -8,3 +8,14 @@ export interface CreateWarehouseDto {
   readonly id: string;
   readonly name: string;
 }
+
+/**
+ * Datos con los que se cambia un almacen.
+ *
+ * Solo lleva el nombre como dato nuevo: el id esta para encontrar el almacen, no para cambiarlo, y
+ * un almacen con otro id es otro almacen, no el mismo renombrado.
+ */
+export interface UpdateWarehouseDto {
+  readonly id: string;
+  readonly name: string;
+}

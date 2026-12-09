@@ -2,3 +2,5 @@
 # propio paquete para que un host instale solo el core y las extensiones que realmente necesita.
 packages:
   - 'packages/*'
+  # Area de pruebas de carga, fuera de los paquetes publicables: no se publica y no entra en `check`.
+  - 'bench'

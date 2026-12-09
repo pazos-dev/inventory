@@ -1,0 +1,42 @@
+{
+  "name": "@pazos-dev/inventory-postgres",
+  "version": "0.0.0",
+  "description": "Adaptador Postgres del nucleo de inventario: implementa los puertos del motor y pasa sus contratos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pazos-dev/inventory.git",
+    "directory": "packages/postgres"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./schema.sql": "./schema.sql"
+  },
+  "files": [
+    "dist",
+    "schema.sql",
+    "schema"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "@pazos-dev/inventory-core": "workspace:*",
+    "pg": "8.23.1",
+    "@types/pg": "8.15.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

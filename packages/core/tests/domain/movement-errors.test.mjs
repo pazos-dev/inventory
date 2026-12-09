@@ -10,6 +10,7 @@ const entering = {
   destinationWarehouseId: 'WH-2',
   quantity: 1,
   occurredAt: new Date('2026-01-15T10:00:00.000Z'),
+  reason: 'purchase',
 };
 
 test('a movement error is also a domain error', () => {
@@ -33,7 +34,9 @@ test('catching the movement error covers every case of the aggregate', () => {
     { ...entering, occurredAt: new Date('nope') },
     { ...entering, id: '' },
     { ...entering, originWarehouseId: null, destinationWarehouseId: null },
-    { ...entering, originWarehouseId: 'WH-2' },
+    { ...entering, reason: 'adjustment', originWarehouseId: 'WH-2' },
+    { ...entering, reason: 'gift' },
+    { ...entering, reason: 'sale' },
   ]) {
     assert.throws(
       () => new Movement(dto),

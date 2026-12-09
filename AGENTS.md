@@ -26,6 +26,9 @@ In short:
 - Named exports only; one `index.ts` barrel per source folder.
 - ESM `NodeNext`: relative imports end in `.js`; types come through `import type`.
 - Entities are immutable: `readonly` fields, construction validates, `Object.freeze(this)`.
+- Comments only when the reason is not in the code: a constraint, a business rule, a decision that
+  would otherwise look arbitrary. No JSDoc restating a signature, no narrating the flow, no
+  `@param`/`@returns`.
 - One error class per concept with named constructors, extending `DomainError` / `ApplicationError`.
 - Domain stays free of frameworks, I/O and clock reads; ports live in `application`.
 - Tests are `packages/*/tests/**/*.test.mjs` with `node:test`, reading the built `dist/` — build

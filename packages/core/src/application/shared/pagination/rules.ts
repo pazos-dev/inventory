@@ -11,6 +11,12 @@ export class PaginationRules {
 
   static readonly MAX_LIMIT = 100;
 
+  /**
+   * El techo de un flujo: mas alto que el de un listado porque nadie lo mira pagina por pagina, y
+   * porque paginar de a cien un historial de un millon es diez mil viajes.
+   */
+  static readonly MAX_STREAM_LIMIT = 1000;
+
   static limit(value: unknown): number {
     if (
       typeof value !== 'number' ||
@@ -19,6 +25,19 @@ export class PaginationRules {
       value > PaginationRules.MAX_LIMIT
     ) {
       throw PaginationError.invalidLimit(PaginationRules.MAX_LIMIT);
+    }
+
+    return value;
+  }
+
+  static streamLimit(value: unknown): number {
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 1 ||
+      value > PaginationRules.MAX_STREAM_LIMIT
+    ) {
+      throw PaginationError.invalidLimit(PaginationRules.MAX_STREAM_LIMIT);
     }
 
     return value;

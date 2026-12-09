@@ -13,11 +13,217 @@ una instancia que existe es una instancia válida. Cada entidad tiene su carpeta
 | Entidad | Estado | Reglas |
 | --- | --- | --- |
 | `Warehouse` | Implementada | Identidad y nombre obligatorios. El nombre se recorta y conserva su grafía; no se exige unicidad. Igualdad por identidad. |
-| `Movement` | Implementada | Identidad propia, artículo, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado al mismo almacén se rechaza. Igualdad por identidad. |
-| `Stock` | Implementada | Identidad = par artículo + almacén; la cantidad no la define. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
+| `Location` | Implementada | Ubicación física dentro de un almacén. La **identidad es el id**; la **forma exacta** —entre 1 y 4 segmentos recortados, no vacíos y sin el separador `-`— es lo que distingue una ubicación de otra y de ella se deriva el `code`, que no viaja en el DTO. El almacén es parte de lo que la ubicación significa: el DTO de cambio no lo lleva, así que una ubicación no se muda de almacén. Igualdad por id. |
+| `Movement` | Implementada | Identidad propia, artículo, **motivo**, **origen**, **destino**, cantidad positiva y `occurredAt`. La clase no se declara: **la deduce el core** — solo destino = `inbound`, solo origen = `outbound`, ambos = `transfer`. Sin ningún almacén no es un movimiento, y un traslado a la **misma identidad** —mismo almacén, mismo lote y misma ubicación— se rechaza. Igualdad por identidad. También deduce `effects`: la lista de almacén + lote + ubicación + dirección que el caso de uso recorre, primero lo que sale y después lo que entra. El lote y la ubicación de cada lado los declara quien registra el hecho, y si el artículo se sigue por lote lo dice el catálogo. El **motivo** es obligatorio y acota las direcciones posibles; la **referencia** es opaca y opcional. |
+| `Stock` | Implementada | Identidad = artículo + almacén + lote + ubicación; la cantidad no la define. Lote y ubicación son opcionales y `null` es la existencia **sin** lote y la existencia **sin ubicar**: existencias válidas y distintas de las que sí lo tienen. Cantidad como `Quantity` (entero no negativo), operaciones `increase`/`decrease` que devuelven una existencia nueva, y nunca queda negativa: sacar de más es `InsufficientStockError`. |
+| `StockMinimum` | Implementada | Identidad = **artículo + almacén**, sin lote: el mínimo se mide contra el total del par. `minimum` es `Quantity | null`, `0` se normaliza a `null` y un mínimo negativo, fraccionario o `NaN` es `InvalidStockMinimumError`. Igualdad por identidad. |
+| `Reservation` | Implementada | Existencia **comprometida** para un **artículo + almacén**, con lote y ubicación opcionales (`null` es «cualquier lote» y «cualquier ubicación»). Cantidad positiva, referencia opaca obligatoria y `expiresAt: Date | null` como dato. Nace `active` y solo pasa a `consumed`, `released` o `expired`: **nunca vuelve a estar activa**. Igualdad por id. |
 
 Los nombres van en inglés, igual que en el resto del ecosistema: `Warehouse` = almacén,
-`Movement` = movimiento, `Stock` = existencia.
+`Movement` = movimiento, `Stock` = existencia, `Location` = ubicación, `Reservation` = reserva.
+
+### Ubicaciones físicas
+
+`Location` es el lugar físico dentro de un almacén: un estante, un nivel, un hueco. Su **identidad
+es la forma exacta**, no un código libre: una lista ordenada de segmentos, `['E', 'A', '3']`, que se
+lee de lo general a lo particular.
+
+El **código es derivado**, no un dato de entrada: `code = segments.join('-')` → `E-A-3`. El DTO no
+acepta un código y la entidad lo calcula al construirse; un código que llegue por el llamador se
+ignora, porque tener dos fuentes de verdad sobre la misma ubicación es exactamente lo que hay
+que evitar con un código de entrada.
+
+Reglas de los segmentos:
+
+- Entre **1 y 4** segmentos: cuatro niveles ya son una ubicación; más es una ruta.
+- Cada segmento se recorta y no puede quedar vacío.
+- Un segmento **no puede contener el separador `-`**: `A-B` haría ambiguo el código, que no
+distinguiría un segmento con guion de dos segmentos. Se rechaza en vez de escaparse.
+
+La ubicación **pertenece a un almacén** (`warehouseId`) y su identidad es el id. Una lista vacía, un
+segmento vacío o con el separador, más de cuatro segmentos o un id inválido son errores de dominio
+(`LocationError`) al construir la entidad, antes de tocar cualquier puerto.
+
+La ubicación **participa de la identidad de la existencia** y del efecto del movimiento
+(§Ubicación en la identidad de la existencia), y solo puede usarse en efectos de **su** almacén.
+
+Una ubicación que guarda existencias **no se borra**: `LocationCommands.remove(stocks, writer, id)`
+lee las existencias de la ubicación con `stocks.findByLocation` y falla con `LocationInUseError`
+cuando hay alguna, sin llegar al puerto de escritura. Borrarla dejaría existencias y efectos de
+movimientos apuntando a una ubicación que ya no está. Una ubicación sin existencias se borra igual
+que siempre y la que no existe sigue respondiendo `false`, así que el orden de las preguntas es
+lectura primero y escritura después.
+
+### Ubicación en la identidad de la existencia
+
+La ubicación es **parte de la identidad**: una existencia es
+`(articleId, warehouseId, lotId, locationId)`. Dos estantes del mismo almacén con el mismo lote son
+dos existencias distintas, cada una con su cantidad; no son dos filas del mismo saldo. La ubicación
+es **opcional**: `locationId: LocationId | null`, y `null` significa «sin ubicar», una existencia
+válida y distinta de las que sí están ubicadas. No hay asignación automática: quien registra el
+movimiento declara la ubicación de cada lado, igual que el lote.
+
+El movimiento la declara por lado —`originLocationId` y `destinationLocationId`— y el **efecto la
+lleva**: `effects` es almacén + lote + ubicación + dirección, primero lo que sale y después lo que
+entra.
+
+La regla de autotraslado compara la **identidad entera**: mismo almacén, mismo lote **y** misma
+ubicación es un traslado que no mueve nada (`InvalidMovementSelfTransferError`); mover entre dos
+ubicaciones del mismo almacén **sí** es un movimiento.
+
+Una ubicación solo vale dentro de **su** almacén, y el core no puede saberlo: no tiene repositorio
+de ubicaciones. Lo pregunta el registro del movimiento por el puerto
+`LocationDirectory.existsIn(warehouseId, locationId)`, **antes** de abrir la transacción, igual que
+el catálogo. Una ubicación que no existe y una que pertenece a otro almacén son el mismo caso para
+el puerto —responde una sola pregunta— y por eso las dos fallan con
+`MovementLocationNotInWarehouseError`.
+
+Las existencias se leen y se escriben por la identidad completa: `StockKey` lleva `locationId` en
+`findMany`, `saveMany` y `replaceAll`, y la reconstrucción agrupa por esa misma clave de cuatro
+valores (§Reconstruir la existencia desde el historial). La lectura inversa también existe:
+`StockReader.findByLocation` devuelve todo lo que una ubicación guarda, de cualquier artículo y
+lote, y es la pregunta que decide si la ubicación se puede borrar (§Ubicaciones físicas).
+
+La clave con la que el core correlaciona esa identidad en memoria la exporta
+`stockIdentity(articleId, parts)`, y la del par artículo + almacén —la de los mínimos, las reservas
+y el bloqueo del registro— `pairIdentity(articleId, warehouseId)`. Las dos devuelven un JSON de los
+valores y no una concatenación, así ningún identificador puede fabricar la clave de otro partiendo
+el separador. Un adaptador que guarde claves en memoria tiene que usar las mismas: dos claves
+distintas para la misma existencia serían dos existencias.
+
+### Lotes
+
+El lote es **parte de la identidad** de una existencia: una existencia es
+`(articleId, warehouseId, lotId, locationId)`. Dos lotes del mismo artículo en el mismo almacén son
+dos existencias distintas, cada una con su cantidad; no son dos filas del mismo saldo. La ubicación
+es la cuarta dimensión y se explica en §Ubicación en la identidad de la existencia.
+
+El lote es **opcional**: `lotId: LotId | null`, y `null` significa «sin lote». La existencia sin
+lote es una existencia válida y completa, no una existencia incompleta ni un comodín: no se
+confunde con ninguna de las que sí tienen lote, y todo lo que funcionaba sin lote sigue
+funcionando con `null`.
+
+**No hay asignación automática.** No hay FIFO, FEFO ni un puerto que reparta una salida entre lotes: quien registra el movimiento declara el lote de cada lado, y omitirlo significa que el movimiento toca la existencia sin lote. Repartir una salida entre varios lotes es una decisión que hoy no existe en el core; cuando exista, será una operación explícita, no un efecto implícito de registrar un movimiento.
+
+Lo que sí existe es la **política de lote por artículo** (§Política de lote por artículo): el
+catálogo dice si el artículo se sigue por lote, y eso decide si el movimiento puede o debe
+declararlo.
+
+### Política de lote por artículo
+
+Si un artículo se sigue por lote lo decide **el catálogo**, no el inventario. El puerto
+`ArticleCatalog.describe` devuelve, en una sola consulta, si el artículo existe y su `lotPolicy`
+(`'none'` o `'required'`); el inventario no guarda esa política ni la deduce del historial.
+
+| `lotPolicy` | Qué exige el core | Error |
+| --- | --- | --- |
+| `'none'` | ningún efecto declara lote | `MovementLotNotAllowedError` |
+| `'required'` | **todos** los efectos declaran lote | `MovementLotRequiredError` |
+
+La regla es `MovementRules.assertLotPolicy(effects, policy)` y la aplica el caso de uso con el dato
+que ya trajo del catálogo, antes de abrir la transacción. En un traslado «todos los efectos» son los
+dos lados: origen y destino, cada uno con su lote.
+
+### Stock mínimo por artículo y almacén
+
+El mínimo de existencia es **opcional** y se guarda por **artículo + almacén**, nunca por lote ni
+por ubicación: un artículo con tres lotes en un almacén tiene un solo mínimo, y la comparación usa la
+**suma** de los tres, estén ubicados o no. Esa suma es la **existencia física** del par; lo que se
+compara con el mínimo es lo **disponible** —la física menos lo que las reservas activas
+comprometieron—, no el total físico: un almacén lleno de existencia comprometida igual se repone.
+`StockMinimum` es la entidad —`articleId`, `warehouseId` y `minimum: Quantity | null`— y su
+igualdad es la del par.
+
+`0` y `null` significan lo mismo —ese par no avisa— y el constructor normaliza `0` a `null`, así hay
+una sola forma de decir «sin mínimo». Un mínimo negativo, fraccionario o `NaN` no es un mínimo:
+falla con `InvalidStockMinimumError` al construir la entidad, en vez de quedar guardado como un
+aviso que nunca se cumple. El par que no tiene mínimo simplemente no existe para el inventario: no
+es un error ni un cero implícito.
+
+El aviso se dispara con la regla **estrictamente por debajo** (`disponible < mínimo`): estar justo
+en el mínimo alcanza y no avisa. La regla es del dominio (`StockRules.isBelowMinimum`) y la aplica el
+registro del movimiento, que devuelve los avisos en su propio resultado:
+
+```ts
+{ status: 'recorded', movement, stocks, alerts: readonly StockMinimumAlert[] }
+// StockMinimumAlert = { articleId, warehouseId, available, minimum }
+```
+
+**El aviso viaja en el resultado**, no por un canal lateral: quien registra el hecho se entera en la
+misma respuesta y el core no notifica a nadie. `available` es lo **disponible** del par después del
+movimiento —física menos reservado, sin bajar de cero— y `minimum` el mínimo con el que se comparó.
+Una repetición (`alreadyRecorded`) no cambió nada, así que **no lleva avisos** y ni siquiera pregunta
+por los mínimos.
+
+### Motivo y referencia
+
+Un movimiento dice **por qué** ocurre (`reason`) y puede llevar una **referencia opaca**
+(`reference`), como un remito o una factura. El motivo es obligatorio y sale de un vocabulario
+cerrado: `MOVEMENT_REASONS` es la lista en ejecución y `MovementReason` el tipo que sale de ella.
+Cualquier otro texto es `InvalidMovementReasonError`.
+
+| `reason` | Direcciones admitidas |
+| --- | --- |
+| `purchase` | `in` |
+| `return` | `in` y `out` |
+| `sale` | `out` |
+| `repair` | `out` |
+| `writeOff` | `out` |
+| `adjustment` | `in` y `out` |
+
+El motivo y los almacenes tienen que decir lo mismo: una `sale` con un efecto de entrada, o una
+`purchase` con uno de salida, es `MovementReasonDirectionMismatchError`. `return` y `adjustment`
+admiten los dos sentidos porque el hecho en sí no tiene uno.
+
+La referencia es **opaca**: el core la recorta y la guarda, y no la interpreta ni la usa para
+decidir nada. Ausente o `null` es «sin referencia» —no todo hecho tiene un documento detrás—;
+texto vacío o de sólo espacios es `InvalidMovementReferenceError`.
+
+### Reservas
+
+Una `Reservation` es existencia **comprometida**, todavía no consumida: alguien apartó unidades de un
+artículo en un almacén para un hecho posterior —una venta, una orden de trabajo—. Se reserva para un
+**par artículo + almacén**, porque es ahí donde se cuenta la existencia; el **lote y la ubicación son
+opcionales** y `null` significa «cualquier lote» y «cualquier ubicación». Cuál se toma es una decisión
+del consumo, no de la reserva, así que la reserva no elige lote ni ubicación.
+
+El **estado** cuenta una historia que no vuelve atrás:
+
+| Desde | Hacia |
+| --- | --- |
+| `active` | `consumed`, `released`, `expired` |
+
+Cualquier otra transición es `InvalidReservationTransitionError` y una reserva **nunca vuelve a estar
+activa**: consumida, liberada o vencida es un estado final. Las transiciones permitidas son **dato**
+(`RESERVATION_TRANSITIONS`, con `RESERVATION_STATUSES` como vocabulario) y la entidad las aplica en
+`withStatus(status)`, que devuelve una reserva nueva y no muta la actual. La reserva nace `active` y
+el estado no viaja en el DTO de alta; el estado guardado se rehidrata por el segundo parámetro del
+constructor, que no valida transiciones porque leer no es mover.
+
+El **vencimiento es dato, no temporizador**: `expiresAt: Date | null`, `null` es «no vence» y el core
+nunca lee el reloj. `reservation.isExpiredAt(now)` responde si la fecha ya llegó —el vencimiento es el
+límite, así que en `expiresAt` exacto ya venció— y quién barre las vencidas y las pasa a `expired` es
+quien llama. Una fecha que no es fecha es `InvalidReservationExpiresAtError`.
+
+La **referencia** es opaca (el id de una venta, de una orden de trabajo): se guarda recortada y no
+vacía, y el core no la interpreta. `ReservationReader.findByReference` agrupa por ella.
+
+**La disponible no la calcula el dominio.** Reservar más de lo disponible falla, y disponible es
+`existencia física del par − reservas activas del par`, atravesando lotes y ubicaciones, porque la
+reserva no los distingue. Ese cálculo necesita dos puertos, así que lo hace el caso de uso
+(`ReservationCommands.reserve`) y falla con `InsufficientAvailableStockError`, que lleva el par y los
+números. La regla del dominio es solo `cantidad positiva`: reservar `0` o menos no compromete nada.
+
+**Consumir la reserva es parte del movimiento que la salda.** Cuando `MovementCommands.register`
+recibe un `reference` y hay una reserva **activa** del mismo **par artículo + almacén** con esa
+referencia, la consume con `ReservationWriter.updateStatus(id, 'consumed')` **dentro de la misma
+unidad de trabajo**: el movimiento y el cambio de estado son un solo hecho. La coincidencia es por
+par, no por lote: una reserva que nombra un lote cubre la salida de cualquier lote de ese par. Si la
+reserva no cubre la cantidad del movimiento, falla con `InsufficientAvailableStockError` y la reserva
+sigue activa. Una salida sin referencia —o cuya referencia no nombra ninguna reserva activa— es una
+salida normal, y una entrada o el lado de destino de un traslado nunca consumen. Lo reservado también
+se descuenta de lo disponible en las consultas de existencia y en la comparación con el mínimo
+(§Consultas de existencia, §Stock mínimo por artículo y almacén).
 
 ### Dónde termina el inventario
 
@@ -40,12 +246,25 @@ DomainError                    shared/errors — atrapa cualquier error de negoc
 ├── QuantityError              → InvalidQuantityError
 ├── ArticleIdError             → InvalidArticleIdError
 ├── WarehouseError             → InvalidWarehouseIdError, InvalidWarehouseNameError
+├── LocationError              → InvalidLocationIdError, EmptyLocationSegmentsError,
+│                                TooManyLocationSegmentsError, LocationSegmentSeparatorError
 ├── MovementError              → InvalidMovementIdError, InvalidMovementQuantityError,
 │                                InvalidMovementOccurredAtError, InvalidMovementWarehousesError,
-│                                InvalidMovementSelfTransferError, UnknownMovementArticleError
-├── StockError                 → InsufficientStockError
+│                                InvalidMovementSelfTransferError, InvalidMovementReasonError,
+│                                InvalidMovementReferenceError, MovementLotRequiredError,
+│                                MovementLotNotAllowedError, MovementReasonDirectionMismatchError,
+│                                UnknownMovementArticleError, MovementLocationNotInWarehouseError
+├── StockError                 → InsufficientStockError, InvalidStockMinimumError
+├── LotIdError                 → InvalidLotIdError
+├── ReservationError           → InvalidReservationIdError, InvalidReservationQuantityError,
+│                                InvalidReservationReferenceError, InvalidReservationExpiresAtError,
+│                                InvalidReservationStatusError, InvalidReservationTransitionError
 └── ApplicationError           casos de uso, también error de negocio
-    └── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
+    ├── InsufficientAvailableStockError → InsufficientAvailableStockError
+    ├── LocationInUseError     → LocationInUseError
+    ├── PaginationError        → InvalidPageLimitError, InvalidPageOffsetError
+    ├── StockRebuildError      → InconsistentStockHistoryError
+    └── WarehouseInUseError    → WarehouseInUseError
 ```
 
 ```ts
@@ -86,13 +305,38 @@ después actuar.
 
 ### Decisiones tomadas
 
-- **Objetos de valor con igualdad propia** (`ArticleId`, `WarehouseId`, `MovementId`, `Quantity`):
+- **Objetos de valor con igualdad propia** (`ArticleId`, `WarehouseId`, `MovementId`, `LotId`,
+  `Quantity`):
   comparan por valor y se congelan al construirse, en vez de viajar como texto suelto.
 - **Normalización en el borde**: las identidades se recortan para que dos cargas del mismo código
   se refieran al mismo objeto. La normalización del SKU (mayúsculas) y de la unidad de medida
   (minúsculas) es del catálogo, que es quien asigna esos códigos.
 - **El DTO lleva primitivos**, la entidad valida y convierte. La validación no se puede saltear.
 - **Errores tipados por entidad**, nunca `null`, `undefined` silencioso ni excepciones genéricas.
+- **El lote es identidad, no atributo**: `(articleId, warehouseId, lotId)` define la existencia, y
+  `null` es un valor más de esa identidad, no su ausencia. Por eso `findMany` recibe la identidad
+  completa y `Stock.zero` la exige: un caso de uso no puede olvidarse del lote sin que el tipo se
+  lo diga.
+- **La ubicación también es identidad**: se suma a la clave —`(articleId, warehouseId, lotId,
+  locationId)`— y `null` es «sin ubicar», un valor más. La regla de autotraslado compara la
+  identidad entera, así que mover entre dos estantes del mismo almacén es un movimiento y no un
+  traslado vacío.
+- **La ubicación pertenece a un almacén y lo verifica el caso de uso**: el dominio no puede saberlo
+  sin repositorios, así que el registro pregunta por `LocationDirectory` antes de abrir la
+  transacción. El puerto responde una sola pregunta —¿esa ubicación está en ese almacén?— y por eso
+  una ubicación inexistente y una de otro almacén fallan con el mismo error.
+- **Sin política de asignación de lote**: no hay FIFO/FEFO ni puerto que reparta una salida entre
+  lotes. Declarar el lote es responsabilidad de quien registra el movimiento; el core no adivina.
+  Lo que sí decide el catálogo es **si el artículo se sigue por lote**, y eso el core lo exige, no
+  lo elige.
+- **El motivo explica el hecho y lo acota**: no reemplaza la deducción de la clase, porque el
+  sentido lo siguen diciendo los almacenes, pero un motivo incompatible con ese sentido es un
+  error. Una venta que aumenta existencia es un hecho que no existe, no un dato a corregir después.
+- **La referencia es opaca**: el core la guarda sin interpretarla. Si hay que validar contra el
+  documento de origen, eso es del sistema que lo emite, no del inventario.
+- **La política de lote es del catálogo, no del inventario**: `describe` responde existencia y
+  `lotPolicy` en una sola consulta, así el caso de uso no abre dos viajes contra otro proyecto por
+  el mismo hecho ni guarda una copia que se pueda desincronizar.
 - **`Quantity` es compartida**: la usan `Stock` y `Movement` porque un número que no puede ser una
   cantidad no es un problema de stock ni de movimiento, es un problema de la cantidad misma.
 - **El movimiento no declara su clase, la deduce el core**: solo destino es una entrada, solo
@@ -106,6 +350,19 @@ después actuar.
   estado del dominio. Crear y rehidratar dejan de ser un conflicto: una existencia leída de la base
   conserva la fecha almacenada en vez de que el constructor la pise con la hora del request.
 - **Sin dinero en el core**: no hay costo, precio ni valuación; eso entra como kernel separado.
+- **La reserva es del par, no del lote**: se compromete existencia para un artículo en un almacén y
+  el lote y la ubicación son opcionales, con `null` como «cualquiera». Elegir cuál se toma es una
+  decisión del consumo, y una reserva que ya eligiera lote obligaría a repartirla cuando ese lote no
+  alcanza.
+- **El estado de una reserva es una historia que no vuelve**: `active` y tres estados finales, con
+  las transiciones como dato. La reserva nace activa y una consumida, liberada o vencida no se
+  reabre: si hace falta más existencia, es otra reserva.
+- **El vencimiento es dato, no temporizador**: el core no lee el reloj. `isExpiredAt(now)` responde
+  si la fecha ya llegó y quién barre las vencidas es quien llama, igual que `occurredAt` es del hecho
+  y no del request.
+- **La reserva se consume con el movimiento, no después**: la salida y el cambio de estado van en la
+  misma unidad de trabajo, así no existe el estado intermedio «existencia descontada y reserva
+  todavía activa», que dejaría el par sobre-comprometido y haría fallar la siguiente venta sin motivo.
 
 ## Capa de aplicación
 
@@ -113,37 +370,308 @@ Un caso de uso orquesta: valida construyendo la entidad, resuelve lo que el domi
 —preguntar al catálogo, abrir una transacción, pedir una página— y escribe por los puertos. Nunca
 repite una regla del agregado.
 
-Hoy hay un solo caso de uso: `MovementUseCases.register`. Registra un movimiento y aplica su efecto
-sobre las existencias que toca. Es el único lugar del core donde el hecho del historial y la
-existencia que lo refleja se escriben juntos, y por eso el único que necesita una transacción.
+Hoy hay seis conceptos con casos de uso, partidos por intención. `MovementCommands.register`
+registra un movimiento y aplica su efecto sobre las existencias que toca: es el único lugar del core
+donde el hecho del historial, la existencia que lo refleja y la reserva que el hecho salda se
+escriben juntos, y por eso el único que necesita una transacción. `WarehouseCommands` y
+`WarehouseQueries` son el alta, la edición, el borrado, la consulta y el listado del almacén, el
+concepto sobre el que se apoyan los demás.
+`LocationCommands` y `LocationQueries` son el alta, la edición, el borrado, la consulta y el listado
+**por almacén** de la ubicación física (§Ubicaciones físicas): el listado siempre pide el almacén,
+porque una ubicación solo existe dentro de uno, y el borrado consulta las existencias de la ubicación
+antes de escribir, porque una ubicación en uso no se borra.
+`StockQueries` es la lectura de existencias y no tiene comandos: la existencia se escribe aplicando
+un movimiento, nunca a mano. `ReservationCommands` y `ReservationQueries` son las reservas
+(§Reservas): reservar, liberar y consumir, y las consultas por id y por referencia. `StockMinimumCommands` y `StockMinimumQueries` son los comandos y las
+consultas del mínimo por artículo + almacén (§Stock mínimo por artículo y almacén): `set` es un
+upsert, `remove` borra por el par y las consultas leen uno o muchos pares. `StockRebuild` no es un
+comando de negocio sino una operación de mantenimiento (§Reconstruir la existencia desde el
+historial): recalcula la existencia desde el
+historial que ya existe, así que tampoco la edita a mano.
 
 | Puerto | Contrato |
 | --- | --- |
-| `ArticleCatalog` | `exists(articleId)`. Único punto por donde el core pregunta por el artículo: el catálogo es otro proyecto, así que solo pregunta si existe. |
-| `MovementRepository` | `findById(id)` y `save(movement)`. El historial se escribe una vez. |
-| `StockRepository` | `find(articleId, warehouseId)` y `save(stock)`. La identidad es el par. |
-| `UnitOfWork` | `run(work)`. El core pide atomicidad y el adaptador la resuelve con su motor. |
+| `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
+| `MovementReader` | `findById(id)`, `list(query)`, `listAfter(after, limit)`, `findByReference(reference)` y `findByArticle(articleId, query)`. Estrategia de lectura del historial: `list` y `listAfter` devuelven movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. **El adaptador tiene que persistir una secuencia de registro monótona** —una columna que solo crece al insertar— y ordenar por ella: sin ese dato el orden de registro no se puede reconstruir. Las dos lecturas existen porque no son la misma: `list` pagina por `offset` para una pantalla, y `listAfter` pagina por **keyset** desde un cursor —`null` arranca en el más viejo— para recorrer el historial entero, que es lo que hace la reconstrucción; con `offset` cada viaje recorre el índice desde el principio para descartar lo salteado, y con el cursor la página es un rango, igual de barata al final que al principio. Un cursor que no existe no responde una página vacía —eso cortaría el historial en silencio—: el adaptador falla. `findByReference` devuelve **todos** los movimientos de esa referencia, en cualquier motivo y sin orden garantizado; la referencia llega recortada y no vacía, porque el caso de uso la construye antes del puerto. `findByArticle` devuelve hasta `limit` movimientos del artículo saltando `offset`, en un orden estable entre llamadas para que dos páginas consecutivas compongan la misma secuencia que una sola, y el caso de uso pide `limit + 1` para responder `hasMore`. |
+| `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
+| `StockReader` | `findMany(keys)`, `findByPairs(pairs)`, `findByArticle(articleId, filter?)`, `findByLocation(locationId)` y `existsInWarehouse(warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByPairs` lee varias parejas `StockPair = articleId + warehouseId` en **una sola** llamada, de cualquier lote y ubicación, porque un movimiento toca varios pares y no paga un viaje por cada uno, y sin pares responde `[]`; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna, con `StockFilter = { warehouseId?, locationId? }`: cada filtro acota la respuesta y los dos juntos acotan más, sin ninguno es el artículo entero; `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna; `existsInWarehouse` responde si el almacén guarda alguna existencia, sea cual sea el artículo, el lote o la ubicación, porque quien borra el almacén no sabe qué artículos lo ocupan. |
+| `StockRepository` | `lockByPairs(pairs)`, `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. `lockByPairs` toma el bloqueo de esos pares `StockPair` hasta el final de la transacción, **exista o no** la existencia que hoy los ocupa —el bloqueo de fila no bloquea nada para la identidad que todavía no está—, y es lo que impide que dos registros del mismo par lean la misma base y el segundo pise el efecto del primero; un adaptador que no puede bloquear rechaza el pedido en vez de cumplirlo a medias. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
+| `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
+| `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
+| `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
+| `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
+| `LocationReader` | `findById(id)`, `listByWarehouse(warehouseId, query)` y `existsInWarehouse(warehouseId)`. Lectura de ubicaciones **por almacén**, que es el único ámbito donde existen: devuelve hasta `limit` ubicaciones en un orden estable y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. `existsInWarehouse` responde si el almacén tiene alguna ubicación: es la pregunta del borrado del almacén, que no puede verlas desde su puerto de escritura. |
+| `LocationWriter` | `insert(location)`, `update(location)` y `delete(id)`, con los mismos significados que el almacén: `insert` responde `inserted` o `idTaken` con la ubicación guardada, `update` si la ubicación **existe** —repetir los mismos datos sigue siendo una escritura— y `delete` si borró algo. |
+| `LocationDirectory` | `existsIn(warehouseId, locationId)`. La única pregunta que el registro del movimiento necesita del directorio de ubicaciones: si esa ubicación pertenece a ese almacén. Va **fuera** de la transacción porque la tabla de ubicaciones es de otro módulo, y una ubicación de otro almacén es, para este puerto, una ubicación que no está. |
+| `ReservationReader` | `findById(id)`, `findActiveFor(pairs)` y `findByReference(reference)`. Lectura de reservas: `findActiveFor` devuelve **solo las activas** de esos pares `StockPair`, de cualquier lote, ubicación y referencia, en **una sola** llamada, porque las consumidas, liberadas y vencidas ya no comprometen existencia; `findByReference` devuelve **todas** las reservas de esa referencia, en cualquier estado y sin orden garantizado. |
+| `ReservationWriter` | `insert(reservation)` responde `inserted` o `idTaken` con la reserva guardada, y `updateStatus(id, status)` responde si **había** una reserva con ese id —no si cambió algo—, porque la transición ya la validó el agregado. El registro del movimiento lo usa para consumir la reserva de su referencia adentro de la misma transacción. |
+| `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. `request.exclusive = true` pide que además nadie escriba durante el `run`: el adaptador lo cumple bloqueando los recursos antes de la primera lectura, o rechaza el pedido si no puede —cumplirlo a medias deja una proyección reescrita sobre un historial que sigue creciendo—. |
+
+El movimiento inyecta los ocho juntos —historial, existencias, catálogo, mínimos, reservas, escritor
+de reservas, ubicaciones y unidad de trabajo— como `MovementDependencies`; el almacén inyecta una
+estrategia por caso de uso, porque cada operación necesita una sola.
 
 | Paso de `register` | Qué hace |
 | --- | --- |
-| 1 | Construye el `Movement` con el DTO. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
-| 2 | `findById` fuera de la transacción: si el movimiento ya está registrado devuelve `{ status: 'alreadyRecorded', movement }` sin abrir transacción ni preguntar por el catálogo. Es el camino del reintento. |
-| 3 | `articles.exists`: si el artículo no existe falla con `UnknownMovementArticleError`, antes de leer o escribir una existencia. |
-| 4 | Dentro de `unitOfWork.run`: repite `findById` —la decisión que vale es la de adentro, porque una lectura de afuera puede quedar vieja—, lee (o crea en cero) las existencias de origen y destino, aplica `decrease`/`increase`, las guarda y guarda el movimiento. |
+| 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Valida también el motivo, la referencia y la coherencia entre motivo y dirección. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
+| 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
+| 3 | `locations.existsIn`, también **fuera** de la transacción, **una vez por cada efecto que declara ubicación** y en el orden de `movement.effects`: una ubicación que no está en el almacén de su efecto falla con `MovementLocationNotInWarehouseError` sin abrir la unidad de trabajo. Un movimiento sin ubicaciones no le pregunta nada al directorio. |
+| 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no lee nada más. Si insertó, bloquea esos pares (`stocks.lockByPairs`) —el hecho primero y la existencia después, el mismo orden que la ventana exclusiva de la reconstrucción— y recién ahí lee **una sola vez** las existencias de los pares artículo + almacén que el movimiento toca (`stocks.findByPairs`) y **una sola vez** las reservas activas de esos pares (`reservations.findActiveFor`). De esa misma lectura de existencias salen las dos cosas: la existencia de cada identidad de `movement.effects` —almacén + lote + ubicación— y el total físico del par contra el que se mide la disponible, así que no hay un viaje más para el mismo dato. |
+| 5 | Si el movimiento tiene `reference` y hay una reserva **activa** de esa referencia en el par del **efecto de salida**, esa reserva es la que el hecho consume: si su cantidad no cubre la del movimiento, falla con `InsufficientAvailableStockError` y la reserva queda activa. Después, cada efecto de salida —el origen de un traslado es el único— tiene que cumplir `cantidad <= física del par − reservas activas restantes`, donde «restantes» excluye la que el hecho consume porque deja de estar activa en esta misma transacción. Si no se cumple, falla con `InsufficientAvailableStockError`. Una entrada no tiene efecto de salida, así que no comprueba nada. Todo esto ocurre **antes** de escribir: un movimiento rechazado no deja existencia ni estado cambiado. |
+| 6 | Ya aprobada la disponible, escribe el consumo —un solo `reservationWriter.updateStatus(id, 'consumed')`, solo si hay reserva que consumir—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote y esa ubicación para la identidad que todavía no existía— y escribe el lote entero de existencias con **un solo** `saveMany`. |
+| 7 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y lee **de una vez** las existencias de los pares que tienen mínimo (`stocks.findByPairs`) —los lotes que no cambiaron siguen contando, y un solo par también se lee por ahí—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
 
-Un traslado mueve de un almacén al otro; una entrada crea la existencia si no existía; una salida
-sobre cero falla con `InsufficientStockError` sin necesidad de una regla aparte. Si algo falla adentro
-de `run`, no queda movimiento ni existencia escrita: por eso la transacción es un puerto y no un
-detalle del adaptador.
+Un traslado mueve del origen al destino la cantidad del lote y de la ubicación declarados en cada
+lado; una entrada crea la existencia de ese lote y esa ubicación si no existía —la existencia sin
+ubicar es otra identidad—; una salida que no entra en la **disponible** del par falla con
+`InsufficientAvailableStockError`, y una que sí entra pero pide más de lo que ese lote y esa ubicación
+tienen falla con `InsufficientStockError`, aunque otro lote u otra ubicación del mismo almacén tenga
+unidades. Las reservas se suman por par y no por lote, así que una reserva cubre el lote que el
+movimiento declare. Si algo falla adentro de `run`, no queda movimiento ni existencia escrita ni
+reserva consumida: por eso la transacción es un puerto y no un detalle del adaptador.
 
-La repetición está garantizada **dentro** del proceso, mientras la unidad de trabajo serialice sus
-trabajos. Entre procesos no alcanza con leer primero: el adaptador necesita un índice único sobre el
-id del movimiento y traducir el conflicto, porque dos transacciones concurrentes pueden pasar el
-chequeo a la vez. La garantía entre procesos es del adaptador, no de esta lectura.
+La repetición no cuesta ninguna lectura previa: `insert` la resuelve adentro de la transacción con el
+índice único del adaptador y devuelve el movimiento guardado. La unidad de trabajo sigue haciendo
+falta por otra razón: la existencia se lee, se calcula y se escribe, y esa secuencia tiene que ser
+atómica frente a otro movimiento que toque el mismo par. Para eso el adaptador necesita bloqueo de
+fila o aislamiento serializable; el core no lo puede garantizar con una lectura.
 
-Queda además el contrato de los listados que van a usar `Warehouse` y `Stock`: `Page`, `PageQuery`,
-`PaginationError` y el techo de página (`PaginationRules.MAX_LIMIT = 100`). Sin ese techo, un listado
-puede pedir la tabla entera y el adaptador no tiene con qué negarse.
+### Movimientos: comandos y consultas
+
+El DTO de un movimiento no dice qué se quiere hacer: **el motor lo deduce de los parámetros**. Solo
+destino es `inbound`, solo origen es `outbound`, los dos es `transfer`, y ninguno es inválido. El
+llamador describe el hecho —artículo, almacenes, cantidad, fecha— y no puede mentir sobre la
+intención. El **motivo** no reemplaza esa deducción: dice *por qué* ocurre el hecho, no qué
+dirección tiene, y el core se encarga de que las dos cosas coincidan (§Motivo y referencia).
+
+`Movement.effects` es esa deducción hecha dato: la lista de almacén + lote + ubicación + dirección,
+primero lo que sale y después lo que entra. El lote y la ubicación viajan en el efecto y no en
+`kind`: dos movimientos del mismo artículo en el mismo almacén pueden afectar existencias distintas. El caso de uso la recorre
+y no conoce ninguna clase, así que un tipo nuevo —una merma, un ajuste— aparece en el dominio y el
+comando no se toca. Por eso no hay un handler por
+`kind`: `kind` es la etiqueta para leer y listar, no el que conduce el efecto.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`lockByPairs`), 1 (`findByPairs`), 1 (`findActiveFor`), 1 (`updateStatus`) solo si consume una reserva, 1 (`saveMany`) y, cuando algún par tiene mínimo, 1 (`minimums.findMany`), 1 (`findByPairs`) y 1 (`findActiveFor`) más para el aviso | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
+| `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
+| `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
+| `MovementQueries.byReference` | `(reader, reference)` | 1 (`findByReference`) | Todos los movimientos de esa referencia, en cualquier motivo y sin orden garantizado. La referencia se recorta antes del puerto y un texto en blanco falla como error de dominio. |
+| `MovementQueries.byArticle` | `(reader, articleId, query)` | 1 (`findByArticle`) | `Page<Movement>` del artículo, con la sonda de `limit + 1`. El id del artículo y la página se validan antes del puerto. |
+
+**El aviso se mide sobre lo disponible.** Cuando algún par del movimiento tiene mínimo, el registro
+lee otra vez las existencias de esos pares con una sola `findByPairs` y sus reservas activas con una
+sola `findActiveFor` —después de escribir, para que el total salga del guardado—, resta por par y
+compara contra el mínimo. Dos pares con mínimo cuestan dos viajes —uno por puerto— y no uno por par;
+un movimiento cuyos pares no tienen mínimo no suma ninguna lectura a las que ya hizo el registro, y
+sin mínimo no hay nada que comparar.
+
+**La disponible se comprueba antes de escribir.** Es la física del par menos las reservas activas del
+par, sin contar la que el propio hecho consume; una venta sin reserva que deje el par por debajo de
+lo pedido falla con `InsufficientAvailableStockError` sin escribir nada, y el error lleva el par, lo
+disponible y lo pedido. Como la disponible nunca supera la física, esa comprobación cubre también la
+salida que pide más de lo que hay en el almacén.
+
+Queda además el contrato de los listados: `Page`, `PageQuery`, `PaginationError` y el techo de página
+(`PaginationRules.MAX_LIMIT = 100`). Sin ese techo, un listado puede pedir la tabla entera y el
+adaptador no tiene con qué negarse. Los listados de almacén y de movimientos ya lo usan; el de `Stock`
+todavía no.
+
+### Comandos y consultas del almacén
+
+El almacén es el concepto sobre el que se apoyan los demás: sin almacén no hay existencia que
+proyectar. Sus casos de uso están separados por intención, no por comodidad: `WarehouseCommands`
+cambia estado y `WarehouseQueries` solo lee. La separación llega hasta el puerto —`WarehouseWriter`
+y `WarehouseReader`—, así que una consulta no puede escribir ni por accidente y cada caso de uso
+recibe únicamente la estrategia que necesita.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `WarehouseCommands.create` | `(writer, dto)` | 1 (`insert`) | `{ status: 'created', warehouse }` o `{ status: 'idTaken', warehouse }` con el que ya estaba guardado. No pisa nada: la identidad la elige quien llama, así que repetir el alta no es un hecho nuevo. |
+| `WarehouseCommands.update` | `(writer, dto)` | 1 (`update`) | El almacén actualizado o `null` si no existe. La identidad no cambia: se reconstruye la entidad con el nombre nuevo, y el `UpdateWarehouseDto` solo lleva el nombre como dato editable. |
+| `WarehouseCommands.remove` | `(stocks, locations, writer, id)` | 1 (`existsInWarehouse`) en cada lector y, solo si el almacén está vacío, 1 (`delete`) | `true` si existía. Un almacén con existencias, ubicaciones o las dos cosas falla con `WarehouseInUseError` —lleva el id y qué lo impide: `stock`, `locations` o `both`— sin llegar al puerto de escritura. |
+| `WarehouseQueries.get` | `(reader, id)` | 1 (`findById`) | El almacén o `null`. La ausencia es una respuesta; una identidad inválida falla como error de dominio. |
+| `WarehouseQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Warehouse>`: normaliza `limit`/`offset` con `PaginationRules`, pide `limit + 1` y recorta. |
+
+**Una petición por operación.** El caso de uso no pregunta «¿existe?» antes de escribir: le pide al
+adaptador que lo haga y que responda. `insert` devuelve `idTaken` con el almacén guardado, `update` y
+`delete` devuelven si tocaron algo. Menos viajes y, sobre todo, sin ventana entre la lectura y la
+escritura, donde otro proceso podía ganar. La garantía entre procesos concurrentes sigue siendo del
+adaptador: índice único para el alta, condición sobre la identidad para el resto.
+
+**El borrado pregunta primero.** Es la excepción que el puerto de escritura no puede cubrir: las
+existencias y las ubicaciones viven en otros puertos, así que `remove` pregunta a los dos —**siempre
+a los dos**, aunque el primero ya lo impida, porque el error nombra todo lo que el almacén guarda—
+antes de borrar. Un almacén vacío se borra igual que siempre, la identidad inválida falla antes de
+preguntar y un almacén en uso no llega al puerto de escritura. La ventana entre la lectura y el
+borrado sigue siendo del adaptador: si otro proceso ocupa el almacén en el medio, la garantía es la
+de su motor.
+
+**Validación sin repetir.** El nombre lo valida `WarehouseRules` y la identidad `WarehouseId`, al
+construir la entidad; ningún caso de uso repite esa comprobación ni la delega al adaptador.
+
+**Estrategia inyectada.** `WarehouseWriter` y `WarehouseReader` son las estrategias: el core solo
+conoce la interfaz y cambiar de motor es cambiar la implementación, no la operación. Se inyectan como
+parámetro porque el repo no usa contenedor de dependencias; hoy la única implementación es el doble en
+memoria de las pruebas y el adaptador persistente sigue pendiente.
+
+El nombre **no** se exige único: no hay regla de dominio que lo pida y el caso de uso no inventa una.
+Si el negocio decide que dos almacenes no pueden llamarse igual, primero aparece el error en el
+catálogo del dominio y después el chequeo —que necesita el repositorio— en el caso de uso.
+
+### Consultas de existencia
+
+`StockQueries` es la lectura de existencias y recibe únicamente un `StockReader`, así que una consulta
+no puede escribir ni por accidente.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `StockQueries.get` | `(reader, { articleId, warehouseId, lotId?, locationId? })` | 1 (`findMany`) | La existencia de ese lote y esa ubicación, o `null` si no existe. |
+| `StockQueries.list` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | Las existencias del artículo, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, con ubicación solo las de esa ubicación y con los dos solo las que cumplen las dos cosas; sin filtros, las de todos sus almacenes. |
+| `StockQueries.total` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio: `total` hace **su** lectura y suma esos mismos lotes. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
+| `StockQueries.levels` | `(stocks, reservations, { articleId, warehouseId })` | 1 (`findByPairs`) y 1 (`findActiveFor`) | Los tres niveles del par: `physical`, `reserved` y `available`. |
+
+```ts
+const everyWarehouse = await StockQueries.list(reader, { articleId: 'ART-1' });
+const inWarehouse = await StockQueries.list(reader, { articleId: 'ART-1', warehouseId: 'WH-1' });
+const inLocation = await StockQueries.list(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
+const total = await StockQueries.total(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
+const { physical, reserved, available } = await StockQueries.levels(stocks, reservations, {
+  articleId: 'ART-1',
+  warehouseId: 'WH-1',
+});
+// 23 físicos, 10 reservados por dos referencias distintas → 13 disponibles
+```
+
+**La ausencia es una respuesta.** Una existencia que todavía no se creó responde `null`, no es un
+error: la existencia es la proyección del historial. Una identidad inválida —artículo, almacén, lote
+o ubicación— sí falla como error de dominio, antes de tocar el puerto. `lotId` y `locationId`
+ausentes o `null` son la existencia **sin** lote y **sin ubicar**, la misma identidad, no una
+consulta distinta.
+
+**El listado no promete orden.** `list` devuelve todo lo que hay de ese artículo —las existencias de
+cada lote y cada ubicación, la que no tiene lote y la que no está ubicada incluidas— sin ordenar, sin
+paginar y sin garantizar ninguna secuencia; `warehouseId` y `locationId` acotan cada uno por su lado
+y los dos juntos acotan más, y sin ninguno recorre todos los almacenes del artículo. Si hace falta un
+orden o una página, es otra operación con un puerto que lo declare.
+
+**El total sale del listado.** `total` suma las cantidades de las existencias que `list` devuelve,
+con una sola lectura del lector y sin camino de consulta propio: el total de un artículo, un almacén
+o una ubicación sin existencias es `0`, y no puede decir algo distinto que el listado porque son las
+mismas existencias.
+
+**Los tres niveles de un par.** `StockQueries.levels` responde un `StockLevels`
+—`{ physical, reserved, available }`, los tres `Quantity`— de un par artículo + almacén con **una
+lectura por puerto**: `findByPairs` para lo físico y `findActiveFor` para lo reservado, las dos con el
+mismo par. No abre transacción porque es una lectura. La física suma **todas** las existencias del
+par —todos los lotes y todas las ubicaciones— y la reservada suma **todas** las reservas activas del
+par, de cualquier referencia.
+
+**Lo reservado se suma por par, no por lote ni por ubicación.** Una reserva que nombra un lote o una
+ubicación guarda ese dato, pero cuenta contra el par entero: mientras esté activa bloquea la
+disponible de todo el almacén y no solo la de ese lote. Es la consecuencia de que la reserva sea del
+par —cuál se toma es decisión del consumo—, así que `available` no se puede repartir por lote a
+partir de este número: para eso hace falta una reserva que elija lote, y hoy no existe.
+
+**La disponible se deriva, nunca se guarda.** `available` es `physical − reserved` recortado en
+cero, porque una cantidad negativa no existe y un par sobre-reservado no ofrece nada: responde `0` y
+sigue mostrando lo reservado tal como está guardado. El recorte es solo de la vista —la comprobación
+de una reserva nueva usa la resta cruda, así que ese par rechaza cualquier alta hasta que se libere o
+se consuma algo (§Reservas)—. Un par sin existencias responde `0` en los tres niveles, y una reserva
+liberada, consumida o vencida no cuenta como reservada.
+
+### Reconstruir la existencia desde el historial
+
+`StockRebuild.run(deps, { pageSize? })` recalcula las existencias desde cero aplicando el historial
+entero. La existencia es la proyección del historial, y esto es esa frase tomada en serio: sirve
+para auditar después de una deriva y para recuperar un inventario cuyo estado guardado ya no se cree.
+
+```ts
+import { StockRebuild } from '@pazos-dev/inventory-core';
+
+const { movements, stocks } = await StockRebuild.run(
+  { movements: history, stocks: repository, unitOfWork },
+  { pageSize: 50 },
+);
+```
+
+**Es una operación de mantenimiento, no un comando.** No crea movimientos, no toca el almacén y no
+falla porque la existencia guardada difiera de la reconstruida: la pisa y devuelve la que el historial
+produce. Correrla dos veces da el mismo resultado.
+
+| Paso | Qué hace |
+| --- | --- |
+| 1 | Normaliza un `pageSize` explícito con `PaginationRules` —entero entre 1 y 100— y usa **1000 por defecto**; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
+| 2 | Abre `unitOfWork.run(work, { isolation: 'snapshot', exclusive: true })` y **adentro** pide páginas de `movements.listAfter(cursor, pageSize)` —la primera con `cursor = null` y las siguientes con el id del último movimiento aplicado— hasta que una vuelve incompleta. |
+| 3 | Aplica cada efecto con `MovementRules.applyTo` sobre la existencia de esa clave —artículo + almacén + lote + ubicación—, arrancando de `Stock.zero` cuando la clave todavía no apareció. Quién suma y quién resta lo sigue diciendo el dominio, no la reconstrucción, y no pregunta por las ubicaciones: el historial ya las lleva. |
+| 4 | En la misma transacción reemplaza todo con `stocks.replaceAll(stocks)` —un solo viaje—: lo que el historial no produce deja de existir, historial vacío incluido. |
+
+**La página del flujo no es la de un listado.** El tope de 100 existe para que una pantalla no pida
+la tabla entera; acá el que pagina es la reconstrucción leyendo la historia completa, así que la
+página por defecto es de 1000 y el cursor es el último movimiento aplicado, no un desplazamiento. En
+el bench de esta máquina, un millón de movimientos pasa de **10 001 viajes y ~956 s a 1 001 viajes y
+~87 s**, y el tiempo deja de crecer en superlineal: 200 000 movimientos tardan ~16 s y un millón ~87 s,
+cinco veces más historia por unas cinco veces más tiempo. Quien necesita otra página la pide con
+`{ pageSize }`, que sigue validándose con la regla de los listados. La medición está en el README de
+`bench/`.
+
+**Leer adentro de la transacción no es un detalle.** Si el historial se leyera afuera y se escribiera
+después, un movimiento registrado en el medio quedaría fuera de la reconstrucción y el guardado
+viejo lo pisaría. Por eso la reconstrucción no pide solo atomicidad: abre la unidad de trabajo con
+`{ isolation: 'snapshot', exclusive: true }`. El adaptador debe dar ese aislamiento durante todo el
+`run` —snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial—; bajo
+`READ COMMITTED` las páginas se leen en instantes distintos y componen una historia que nunca existió.
+
+**El instante fijo no alcanza, y por eso la ventana es exclusiva.** Que la lectura sea de un solo
+instante no impide que otro commitee mientras se reescribe: ese movimiento queda en el historial y no
+en la proyección que se escribe, y la proyección deja de ser la proyección de ese historial. Con
+`exclusive`, el adaptador bloquea antes de la primera lectura, así que espera a lo que estaba en vuelo
+y deja afuera a lo que venga después. El costo es el que se espera de una operación de mantenimiento:
+mientras dura, nadie escribe.
+
+**Depende del orden del puerto.** `MovementReader.listAfter` entrega lo que sigue al cursor en el
+mismo **orden de registro** que promete `list`, así que aplicar las páginas una tras otra es lo mismo
+que aplicar la historia completa, y el orden es parte del contrato con sus casos en la suite del
+puerto. Ordenar por `occurredAt` no sirve: dos hechos pueden compartir la fecha del negocio, y
+reproducir la salida antes que la entrada que la hizo posible declararía corrupto un inventario
+válido.
+
+**Ese orden lo guarda el adaptador, no la fecha.** El orden de registro solo existe si el adaptador lo
+persiste: la tabla del historial lleva una **secuencia de registro monótona** —una columna que solo
+crece en cada `insert`, como `serial`, `identity` o un contador propio del adaptador— y `list` ordena
+por ella, con el id del movimiento como desempate si hiciera falta. `occurredAt` no puede ocupar ese
+lugar: es dato del hecho —cuándo ocurrió— y dos hechos pueden compartirlo, así que ordenar por fecha no
+reproduce la historia. Un adaptador que no persiste esa secuencia no puede cumplir el contrato, y el
+caso del orden de la suite lo deja a la vista.
+
+**Un historial incoherente no se tapa.** Si un movimiento saca más de lo que el historial acumuló
+hasta ahí —datos corruptos, no un saldo negativo válido—, falla con `InconsistentStockHistoryError` y
+no escribe nada; el error lleva el `movementId` del movimiento que rompió la historia y conserva como
+`cause` el `InsufficientStockError` del dominio.
+
+### Reservas: comandos y consultas
+
+`ReservationCommands` crea, libera y consume reservas; `ReservationQueries` las lee. Cada caso de uso
+recibe solo el puerto que necesita, así que una consulta no puede escribir.
+
+| Operación | Firma | Peticiones | Resultado |
+| --- | --- | --- | --- |
+| `ReservationCommands.reserve` | `(stocks, reservations, writer, dto)` | 1 (`findByPairs`), 1 (`findActiveFor`) y 1 (`insert`) | La reserva guardada. Un DTO inválido falla como error de dominio antes de tocar un puerto, y una cantidad que no entra en la disponible falla con `InsufficientAvailableStockError` sin escribir. |
+| `ReservationCommands.release` | `(reservations, writer, id)` | 1 (`findById`) y 1 (`updateStatus`) | `true` si había una reserva con ese id. Una reserva que no está activa falla con `InvalidReservationTransitionError` sin escribir. |
+| `ReservationCommands.consume` | `(reservations, writer, id)` | 1 (`findById`) y 1 (`updateStatus`) | Igual que `release`, hacia `consumed`. |
+| `ReservationQueries.get` | `(reader, id)` | 1 (`findById`) | La reserva o `null`. |
+| `ReservationQueries.listByReference` | `(reader, reference)` | 1 (`findByReference`) | Todas las reservas de esa referencia, en cualquier estado. La referencia se recorta y un texto en blanco falla. |
+
+**Cómo se cuenta lo ya reservado.** `reserve` construye la entidad primero —los ids, la cantidad, la
+referencia y el vencimiento se validan antes de cualquier puerto— y después hace **dos lecturas, en
+este orden**: una `findByPairs` con el par para sumar la **existencia física** de todos sus lotes y
+ubicaciones, y una `findActiveFor` con ese mismo par para sumar lo que las **reservas activas** ya
+comprometieron, de cualquier referencia. La disponible es la resta de las dos sumas y no se recorta:
+si las reservas activas superan la existencia física, la disponible queda negativa y cualquier alta
+falla hasta que se libere o consuma algo. La escritura ocurre recién cuando la cantidad pedida entra
+en la disponible, así que un rechazo no deja nada escrito. Las dos lecturas no son una foto única:
+entre una y otra puede entrar otra reserva, y cerrar esa ventana es del adaptador —índice, bloqueo o
+transacción—, no del caso de uso.
 
 ### Fuera de esta capa (por ahora)
 
@@ -151,9 +679,43 @@ puede pedir la tabla entera y el adaptador no tiene con qué negarse.
   referencia ya creada y no opina sobre su código ni sobre su nombre.
 - **Paginación por cursor**: los listados usan `limit`/`offset`. Si el volumen lo pide, el puerto
   cambia de contrato, no el caso de uso.
-- **Aplicar movimientos sobre la existencia**: ya está en `MovementUseCases.register`.
-- **Reconstruir la existencia desde el historial**: hoy la existencia se escribe al aplicar cada
-  movimiento; recalcularla desde cero (auditoría, recuperación) es otra operación y no existe.
+- **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
+- **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
+  Repartir una cantidad entre lotes es otra operación y no se implementa acá.
+- **Existencias por ubicación**: `findByLocation` devuelve todo lo que la ubicación guarda, sin
+  paginar ni prometer orden, porque solo lo usa el borrado de la ubicación para decidir si está en
+  uso. Filtrar las existencias de un artículo por ubicación ya lo hace `findByArticle` con su filtro.
+
+## Suites de contrato
+
+Cada puerto de la capa de aplicación tiene su suite en `src/contracts`, publicada por el subcamino
+`./contracts`: la suite registra los casos que el adaptador tiene que cumplir y el adaptador la corre
+contra su propio motor, en su propio repo de pruebas. Va en un subcamino aparte porque importa
+`node:test` y no es parte del núcleo embebible. La fábrica tiene que devolver un adaptador nuevo y
+vacío por caso; los lectores de movimientos y almacenes reciben además el sembrado, que trae tres
+elementos —el del movimiento acepta otra lista, que es como el caso del orden siembra su propia
+historia—, el lector de existencias recibe el gancho opcional `seedStocks` para dejar escritas las
+existencias que los casos leen, el lector de ubicaciones recibe `seedLocations` con el mismo sentido
+—su sembrado lo arma la suite, tres ubicaciones de un almacén y una de otro— y el lector de mínimos
+usa el mismo gancho —ahora con mínimos— o el
+`save` del adaptador cuando también escribe. La unidad de trabajo acepta además `requests`
+—**obligatorio**—, que devuelve las peticiones recibidas por `run`: con ese gancho la suite verifica
+que la petición de aislamiento del llamador llega hasta el motor, y un adaptador que la descarte
+falla el contrato. El catálogo de artículos recibe el sembrado en la fábrica —`createCatalog(seed)`,
+con un artículo de cada política— porque el puerto solo pregunta y el catálogo es otro motor; el
+directorio de ubicaciones recibe `seedLocations` con el mismo sentido que el lector de ubicaciones —dos
+ubicaciones de un almacén y una de otro—, y el escritor de mínimos recibe un arnés `createHarness` que
+devuelve `{ writer, reader }` sobre el mismo guardado: `save` y `remove` se comprueban leyendo por el
+puerto de lectura. El lector de reservas recibe `seedReservations` con el mismo sentido que las
+existencias —la suite arma su propio sembrado, con reservas de varios estados y de dos pares—, y el
+escritor de reservas recibe otro `createHarness` que devuelve `{ writer, reader }` sobre el mismo
+guardado: el estado que escribe `updateStatus` se comprueba leyendo por el puerto de lectura.
+
+```ts
+import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';
+
+warehouseWriterContract({ createWriter: () => new PostgresWarehouseWriter(pool) });
+```
 
 ## Comandos
 
@@ -168,12 +730,13 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 | Ruta | Contenido |
 | --- | --- |
 | `src/domain/shared/value-objects/` | `Quantity`, la cantidad compartida, y `ArticleId`, la referencia al artículo del catálogo |
+| `src/domain/stock/value-objects/` | `LotId`, la referencia al lote que declara quien registra el movimiento |
 | `src/domain/shared/errors/` | `DomainError`, raíz de los errores de negocio |
 | `src/domain/shared/rules/` | Reglas reusables: texto (recorte y no-vacío), número y fecha |
 | `src/domain/<entidad>/` | Una carpeta por entidad: `dto.ts`, `rules.ts` (`XRules` estática), `errors.ts` (`XError` estática), `value-objects/`, la entidad y su `index.ts` |
 | `src/application/shared/errors/` | `ApplicationError`, raíz de los errores de los casos de uso |
 | `src/application/shared/pagination/` | `Page`, `PageQuery`, `PaginationRules` y `PaginationError`: contrato y techo de los listados |
-| `src/application/<entidad>/` | Una carpeta por agregado, cuando tenga casos de uso: `ports.ts` (`XRepository`), `use-cases.ts` (`XUseCases` estática) y su `index.ts` |
+| `src/application/<entidad>/` | Una carpeta por agregado, cuando tenga casos de uso: `ports.ts` (puertos y estrategias), `commands.ts` (`XCommands`), `queries.ts` (`XQueries`) y las operaciones de mantenimiento como `rebuild.ts` (`XRebuild`), más `index.ts` |
 | `src/index.ts` | Superficie pública del paquete |
 | `tests/domain/` | Pruebas de las reglas de cada entidad |
 | `tests/application/` | Pruebas de la capa de aplicación: paginación y casos de uso |
@@ -182,12 +745,13 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 ## Pendiente
 
-- **Reconstruir la existencia desde el historial**: aplicar movimientos ya funciona, pero recalcular
-  una existencia desde cero (auditoría o recuperación tras una inconsistencia) todavía no.
-- Casos de uso y puertos de `Warehouse` y `Stock`: alta de almacén, consulta de existencia y listados.
+- Listado paginado de existencias: la consulta por par devuelve lo que hay, sin paginar ni prometer
+  orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice
   único sobre el id del movimiento y la traducción del conflicto son del adaptador.
 - Actualización perdida entre movimientos distintos sobre la misma existencia: `Stock` no lleva
-  versión, así que dos movimientos concurrentes que tocan el mismo par leen y escriben de memoria.
-  El adaptador necesita bloqueo de fila o aislamiento serializable.
+  versión, así que dos movimientos concurrentes que tocan el mismo par leen y escriben cantidades
+  absolutas. El core pide el bloqueo con `stocks.lockByPairs(pairs)` —adentro de la transacción y
+  después de insertar el hecho—, y quien lo cumple es el adaptador o el pedido se rechaza; sin ese
+  bloqueo el segundo registro pisa el efecto del primero en silencio.
 - Extensión `packages/postgres` (`@pazos-dev/inventory-postgres`).
