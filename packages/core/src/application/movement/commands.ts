@@ -9,7 +9,7 @@ import type { WarehouseId } from '../../domain/warehouse/index.js';
 import { InsufficientAvailableStockError } from '../reservation/index.js';
 import { totalQuantity } from '../shared/quantity-total.js';
 import type { StockMinimumKey, StockPair } from '../stock/index.js';
-import { stockIdentity } from '../stock/identity.js';
+import { pairIdentity, stockIdentity } from '../stock/index.js';
 import { availableLevel } from '../stock/levels.js';
 import type { MovementDependencies } from './ports.js';
 
@@ -36,17 +36,12 @@ export type MovementRegistration =
     }
   | { readonly status: 'alreadyRecorded'; readonly movement: Movement };
 
-/** Clave en memoria del par articulo + almacen: el minimo no distingue lotes. */
-function pairKey(articleId: ArticleId, warehouseId: WarehouseId): string {
-  return JSON.stringify([articleId.value, warehouseId.value]);
-}
-
 /** Pares que el movimiento toca, sin repetir: un traslado entre lotes de un almacen toca uno solo. */
 function affectedPairs(movement: Movement): readonly StockMinimumKey[] {
   const pairs = new Map<string, StockMinimumKey>();
 
   for (const effect of movement.effects) {
-    pairs.set(pairKey(movement.articleId, effect.warehouseId), {
+    pairs.set(pairIdentity(movement.articleId, effect.warehouseId), {
       articleId: movement.articleId,
       warehouseId: effect.warehouseId,
     });
@@ -69,7 +64,7 @@ function pairTotals(
   const totals = new Map<string, Quantity>();
 
   for (const entry of entries) {
-    const key = pairKey(entry.articleId, entry.warehouseId);
+    const key = pairIdentity(entry.articleId, entry.warehouseId);
     totals.set(key, totalQuantity([entry], totals.get(key)));
   }
 
@@ -135,7 +130,7 @@ function pairAvailable(
   reserved: ReadonlyMap<string, Quantity>,
   consumed: Reservation | null,
 ): number {
-  const key = pairKey(pair.articleId, pair.warehouseId);
+  const key = pairIdentity(pair.articleId, pair.warehouseId);
   const committed = (reserved.get(key)?.value ?? 0) - (consumed?.quantity.value ?? 0);
 
   return (physical.get(key)?.value ?? 0) - committed;
@@ -180,7 +175,7 @@ async function minimumAlerts(
       continue;
     }
 
-    const key = pairKey(minimum.articleId, minimum.warehouseId);
+    const key = pairIdentity(minimum.articleId, minimum.warehouseId);
     const available = availableLevel(
       physical.get(key) ?? new Quantity(0),
       reserved.get(key) ?? new Quantity(0),

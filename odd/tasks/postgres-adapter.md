@@ -57,6 +57,11 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **S12** — El bench tiene que poder medir movimientos **mezclados y en paralelo**: entradas y salidas
   pesadas entre si, cinco a la vez, corriendo por el motor. Hoy solo registra compras.
 
+- **S13** — Limpieza de la deuda que dejo la auditoria, antes de cerrar el PR: claves de identidad
+  duplicadas entre core y adaptador, listas de columnas repetidas entre lector y escritor, `#stored`
+  reimplementando el `findById` vecino, los errores del adaptador fuera del catalogo, y el reintento
+  del escritor de movimientos sin tope.
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -89,6 +94,10 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 
 - **T13** — Operaciones de salida y traslado con reparto por peso, siembra con cantidad que aguante la
   corrida, y medición con cinco en paralelo. Cubre S12.
+
+- **T14** — Una sola fuente para la identidad de par y la de existencia, columnas en su `*-row`,
+  escritores que reusan su lector, errores sobre `ApplicationError` y tope de intentos con prueba.
+  Cubre S13.
 
 | Tarea | Commits que la sostienen |
 | --- | --- |
@@ -173,4 +182,11 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   una mezcla con salidas no mida rechazos. Cinco en paralelo sobre 200 000 existencias, reparto 3:2:1:
   **651 ops/s** en mi corrida y 660-767 en las del worker, 0 errores, p50 6,5 ms. La dispersión entre
   repeticiones es 7-14 % con load average 7,7 sobre 8 vCPU.
+- **L14** — Limpieza de la deuda de la auditoría (S13). El core pasa a ser la única fuente de las dos
+  claves de identidad —`stockIdentity` y `pairIdentity`— y el adaptador las importa en vez de copiarlas;
+  eso agregó dos nombres a la superficie pública del core, decidido por el humano antes de tocar la
+  lista fijada en `public-api.test.mjs`. Además: columnas en su `*-row`, los escritores de almacén y
+  ubicación reusan su lector en vez de reimplementar `findById`, los dos errores del adaptador pasan a
+  extender `ApplicationError`, y el escritor de movimientos reintenta como máximo tres veces antes de
+  fallar con `MovementReadBackError`. `pnpm check`: 368 core + 129 adapter.
 

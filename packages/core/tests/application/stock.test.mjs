@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  ArticleId,
   ArticleIdError,
   LocationError,
+  LocationId,
+  LotId,
   LotIdError,
+  pairIdentity,
   Stock,
   StockQueries,
+  stockIdentity,
   WarehouseError,
+  WarehouseId,
 } from '../../dist/index.js';
 
 const article = 'ART-1';
@@ -456,5 +462,45 @@ test('reading with an invalid location id fails before asking the reader', async
       error instanceof LocationError &&
       error.name === 'InvalidLocationIdError' &&
       error.message === 'location id must be a non-empty string',
+  );
+});
+
+/** La clave de una existencia tal como la escriben el registro, la reconstruccion y el adaptador. */
+function identityOf(articleId, warehouseId, lotId = null, locationId = null) {
+  return stockIdentity(new ArticleId(articleId), {
+    warehouseId: new WarehouseId(warehouseId),
+    lotId: lotId === null ? null : new LotId(lotId),
+    locationId: locationId === null ? null : new LocationId(locationId),
+  });
+}
+
+test('the stock identity is a JSON tuple of the four values', () => {
+  // La forma es parte del contrato: dos adaptadores que guardan esta clave en memoria tienen que
+  // coincidir, y el texto de hoy es el que hay guardado.
+  assert.equal(identityOf(article, first), '["ART-1","WH-1",null,null]');
+  assert.equal(identityOf(article, first, lot, 'LOC-1'), '["ART-1","WH-1","LOT-1","LOC-1"]');
+});
+
+test('the stock identity keeps apart the stocks that only differ in their lot or location', () => {
+  const identities = [
+    identityOf(article, first),
+    identityOf(article, first, lot),
+    identityOf(article, first, null, 'LOC-1'),
+    identityOf(article, first, lot, 'LOC-1'),
+    identityOf(article, second, lot, 'LOC-1'),
+    identityOf(otherArticle, first, lot, 'LOC-1'),
+  ];
+
+  // Dos existencias con la misma clave son una sola: el registro pisaria una con la otra.
+  assert.equal(new Set(identities).size, identities.length);
+});
+
+test('the pair identity is a JSON tuple that no identifier can forge', () => {
+  assert.equal(pairIdentity(new ArticleId(article), new WarehouseId(first)), '["ART-1","WH-1"]');
+
+  // Con una concatenacion, `a|b` + `c` y `a` + `b|c` serian el mismo par.
+  assert.notEqual(
+    pairIdentity(new ArticleId('a|b'), new WarehouseId('c')),
+    pairIdentity(new ArticleId('a'), new WarehouseId('b|c')),
   );
 });

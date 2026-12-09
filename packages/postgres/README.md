@@ -310,11 +310,16 @@ cursor es `null` y no hay nada que comprobar.
 
 ## Límites conocidos
 
-- **El conflicto sin fila vuelve como `Error` plano.** `PgWarehouseWriter`, `PgLocationWriter` y
-  `PgReservationWriter` releen la fila después del conflicto para responder `idTaken`; si esa fila ya
-  no está —otra transacción la borró en el medio— el puerto no tiene una respuesta y lanzan `Error`.
-  `PgMovementWriter` no falla en ese caso: si el conflicto no deja fila guardada vuelve a intentar el
-  `insert`, porque el conflicto pudo ser de una transacción deshecha.
+- **El conflicto sin fila no tiene respuesta en el puerto.** `PgWarehouseWriter`, `PgLocationWriter`
+  y `PgReservationWriter` releen la fila después del conflicto —con el lector del mismo sesión, no
+  con una consulta propia— para responder `idTaken`; si esa fila ya no está —otra transacción la
+  borró en el medio— no hay nada que devolver y lanzan `Error`. `PgMovementWriter` reintenta el
+  `insert` hasta tres intentos, porque el conflicto pudo ser de una transacción deshecha, y si la
+  fila guardada nunca aparece falla con `MovementReadBackError` en vez de reintentar para siempre.
+- **Los errores del adaptador son del catálogo.** `SnapshotUnavailableError`,
+  `ExclusiveWindowUnavailableError` y `MovementReadBackError` extienden el `ApplicationError` del
+  core: quien atrapa `ApplicationError` los clasifica sin importar la clase, y `name` sigue diciendo
+  cuál es.
 - **`article_id` y `lot_id` no tienen clave foránea.** El artículo y el lote son identificadores
   opacos de otros módulos; una clave foránea acá ataría dos modelos que no se conocen. Las claves
   foráneas que existen son las de `warehouse_id` y `location_id`.

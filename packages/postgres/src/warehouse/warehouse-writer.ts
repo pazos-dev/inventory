@@ -6,20 +6,23 @@ import type {
 } from '@pazos-dev/inventory-core';
 
 import type { PgSession } from '../pg/index.js';
-import { toWarehouse, type WarehouseRow } from './warehouse-row.js';
+import { WAREHOUSE_COLUMNS, type WarehouseRow } from './warehouse-row.js';
+import { PgWarehouseReader } from './warehouse-reader.js';
 
 export class PgWarehouseWriter implements WarehouseWriter {
   readonly #session: PgSession;
+  readonly #warehouses: PgWarehouseReader;
 
   constructor(session: PgSession) {
     this.#session = session;
+    this.#warehouses = new PgWarehouseReader(session);
   }
 
   async insert(warehouse: Warehouse): Promise<WarehouseInsertion> {
     const { rows } = await this.#session.query<WarehouseRow>(
-      `insert into warehouse (id, name) values ($1, $2)
+      `insert into warehouse (${WAREHOUSE_COLUMNS}) values ($1, $2)
        on conflict (id) do nothing
-       returning id, name`,
+       returning ${WAREHOUSE_COLUMNS}`,
       [warehouse.id.value, warehouse.name],
     );
 
@@ -28,8 +31,16 @@ export class PgWarehouseWriter implements WarehouseWriter {
       return { status: 'inserted' };
     }
 
-    // El conflicto dice que la fila existia; se lee la guardada, no la intentada.
-    return { status: 'idTaken', warehouse: await this.#stored(warehouse.id) };
+    // El conflicto dice que la fila existia; se lee la guardada, no la intentada. Si ya no esta, otra
+    // transaccion la borro en el medio y el puerto no tiene una respuesta para eso.
+    const stored = await this.#warehouses.findById(warehouse.id);
+    if (stored === null) {
+      throw new Error(
+        `the warehouse ${warehouse.id.value} was taken and then removed by another transaction`,
+      );
+    }
+
+    return { status: 'idTaken', warehouse: stored };
   }
 
   /** El booleano responde si el almacen existia: repetir los mismos datos sigue siendo escritura. */
@@ -49,23 +60,5 @@ export class PgWarehouseWriter implements WarehouseWriter {
     );
 
     return (rowCount ?? 0) > 0;
-  }
-
-  /**
-   * Solo se llega aca con un conflicto de identidad, que implica una fila. Si ya no esta, otra
-   * transaccion la borro en el medio y el puerto no tiene una respuesta para eso.
-   */
-  async #stored(id: WarehouseId): Promise<Warehouse> {
-    const { rows } = await this.#session.query<WarehouseRow>(
-      'select id, name from warehouse where id = $1',
-      [id.value],
-    );
-
-    const [row] = rows;
-    if (row === undefined) {
-      throw new Error(`the warehouse ${id.value} was taken and then removed by another transaction`);
-    }
-
-    return toWarehouse(row);
   }
 }

@@ -48,5 +48,7 @@ test('the package exposes exactly the intended public surface', () => {
     'WarehouseId',
     'WarehouseInUseError',
     'WarehouseQueries',
+    'pairIdentity',
+    'stockIdentity',
   ]);
 });

@@ -84,6 +84,13 @@ valores (§Reconstruir la existencia desde el historial). La lectura inversa tam
 `StockReader.findByLocation` devuelve todo lo que una ubicación guarda, de cualquier artículo y
 lote, y es la pregunta que decide si la ubicación se puede borrar (§Ubicaciones físicas).
 
+La clave con la que el core correlaciona esa identidad en memoria la exporta
+`stockIdentity(articleId, parts)`, y la del par artículo + almacén —la de los mínimos, las reservas
+y el bloqueo del registro— `pairIdentity(articleId, warehouseId)`. Las dos devuelven un JSON de los
+valores y no una concatenación, así ningún identificador puede fabricar la clave de otro partiendo
+el separador. Un adaptador que guarde claves en memoria tiene que usar las mismas: dos claves
+distintas para la misma existencia serían dos existencias.
+
 ### Lotes
 
 El lote es **parte de la identidad** de una existencia: una existencia es

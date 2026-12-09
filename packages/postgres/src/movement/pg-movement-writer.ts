@@ -1,7 +1,33 @@
 import type { Movement, MovementInsertion, MovementWriter } from '@pazos-dev/inventory-core';
+import { ApplicationError } from '@pazos-dev/inventory-core';
 
 import type { PgSession } from '../pg/index.js';
 import { PgMovementReader } from './pg-movement-reader.js';
+
+/**
+ * El conflicto se reintenta porque puede ser el de una transaccion que se deshizo, pero reintentar no
+ * resuelve una fila que no se puede ver: el tope corta el ciclo en vez de esperar para siempre.
+ */
+const MAX_ATTEMPTS = 3;
+
+/**
+ * El insert choco con el id y despues de reintentar la fila guardada nunca aparecio.
+ *
+ * Es del catalogo y no un `Error` plano: quien atrapa `ApplicationError` clasifica el fallo sin
+ * conocer esta clase, y el nombre dice que el hecho no se pudo leer de vuelta.
+ */
+export class MovementReadBackError extends ApplicationError {
+  readonly movementId: string;
+
+  constructor(movementId: string) {
+    super(
+      `the movement ${movementId} could not be read back after the insert reported a conflict`,
+      'MovementReadBackError',
+    );
+
+    this.movementId = movementId;
+  }
+}
 
 /** Lo unico que hace falta saber del insert: si devolvio la fila es porque la escribio. */
 type InsertedRow = { readonly id: string };
@@ -30,7 +56,7 @@ export class PgMovementWriter implements MovementWriter {
   }
 
   async insert(movement: Movement): Promise<MovementInsertion> {
-    for (;;) {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const { rows } = await this.#session.query<InsertedRow>(INSERT, [
         movement.id.value,
         movement.articleId.value,
@@ -60,6 +86,8 @@ export class PgMovementWriter implements MovementWriter {
         return { status: 'alreadyRecorded', movement: stored };
       }
     }
+
+    throw new MovementReadBackError(movement.id.value);
   }
 }
 

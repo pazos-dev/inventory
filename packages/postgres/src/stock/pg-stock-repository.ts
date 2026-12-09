@@ -1,4 +1,5 @@
 import type { Stock, StockPair, StockRepository } from '@pazos-dev/inventory-core';
+import { pairIdentity, stockIdentity } from '@pazos-dev/inventory-core';
 
 import { PgStockReader } from './pg-stock-reader.js';
 
@@ -37,29 +38,11 @@ function valuesOf(stocks: readonly Stock[]): unknown[] {
   ]);
 }
 
-/** La identidad de la existencia, con el lote y la ubicacion nulos adentro. */
-function identityOf(stock: Stock): string {
-  return JSON.stringify([
-    stock.articleId.value,
-    stock.warehouseId.value,
-    stock.lotId?.value ?? null,
-    stock.locationId?.value ?? null,
-  ]);
-}
-
-/**
- * El par en un texto que no se puede confundir con otro: `JSON` escapa el separador, asi que
- * `[a|b, c]` y `[a, b|c]` no caen en la misma clave.
- */
-function pairIdentityOf(pair: StockPair): string {
-  return JSON.stringify([pair.articleId.value, pair.warehouseId.value]);
-}
-
 function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
   const byIdentity = new Map<string, Stock>();
 
   for (const stock of stocks) {
-    byIdentity.set(identityOf(stock), stock);
+    byIdentity.set(stockIdentity(stock.articleId, stock), stock);
   }
 
   return [...byIdentity.values()];
@@ -78,7 +61,9 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
    * orden evalua sus expresiones. Los pares de un movimiento son uno, o dos en un traslado.
    */
   async lockByPairs(pairs: readonly StockPair[]): Promise<void> {
-    for (const key of [...new Set(pairs.map(pairIdentityOf))].sort()) {
+    const keys = pairs.map((pair) => pairIdentity(pair.articleId, pair.warehouseId));
+
+    for (const key of [...new Set(keys)].sort()) {
       await this.session.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
     }
   }

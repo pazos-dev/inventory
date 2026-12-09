@@ -1,14 +1,20 @@
 import { deepEqual, equal, ok, rejects } from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, Movement, MovementId } from '@pazos-dev/inventory-core';
+import { ArticleId, ApplicationError, Movement, MovementId } from '@pazos-dev/inventory-core';
 import {
   movementReaderContract,
   movementWriterContract,
 } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession } from '../../dist/index.js';
-import { PgMovementReader, PgMovementWriter } from '../../dist/index.js';
+import {
+  ExclusiveWindowUnavailableError,
+  MovementReadBackError,
+  PgMovementReader,
+  PgMovementWriter,
+  SnapshotUnavailableError,
+} from '../../dist/index.js';
 import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
@@ -183,4 +189,65 @@ test('movement writer never overwrites a recorded movement with the same id', as
   ok(insertion.status === 'alreadyRecorded');
   equal(insertion.movement.quantity.value, recorded.quantity.value);
   equal(insertion.movement.occurredAt.getTime(), recorded.occurredAt.getTime());
+});
+
+/**
+ * Sesion que responde el caso de la fila invisible: el insert choca con el id y la lectura siguiente
+ * no ve nada, como la de una transaccion que todavia no commiteo o que se deshizo.
+ */
+function invisibleRowSession() {
+  const calls = { insert: 0, read: 0 };
+
+  return {
+    calls,
+    query: async (sql) => {
+      if (sql.includes('insert into movement')) {
+        calls.insert += 1;
+        return { rows: [], rowCount: 0 };
+      }
+
+      calls.read += 1;
+      return { rows: [], rowCount: 0 };
+    },
+  };
+}
+
+test('movement writer gives up when the conflicting row stays invisible', async () => {
+  const session = invisibleRowSession();
+  const writer = new PgMovementWriter(session);
+
+  // Reintentar solo sirve para el conflicto de una transaccion deshecha: una fila que nunca aparece
+  // no se resuelve reintentando, asi que el tope corta el ciclo con un error con nombre.
+  await rejects(
+    () => writer.insert(inbound('MOV-GHOST')),
+    (error) =>
+      error instanceof MovementReadBackError &&
+      error instanceof ApplicationError &&
+      error.name === 'MovementReadBackError' &&
+      error.movementId === 'MOV-GHOST' &&
+      error.message ===
+        'the movement MOV-GHOST could not be read back after the insert reported a conflict',
+  );
+  equal(session.calls.insert, 3);
+  equal(session.calls.read, 3);
+});
+
+test('the adapter errors belong to the application error catalog', () => {
+  // Quien atrapa `ApplicationError` clasifica el fallo sin conocer la clase, y el nombre y el mensaje
+  // siguen siendo los mismos que ya leia quien los reconocia por texto.
+  const snapshot = new SnapshotUnavailableError();
+  const exclusive = new ExclusiveWindowUnavailableError();
+
+  ok(snapshot instanceof ApplicationError);
+  equal(snapshot.name, 'SnapshotUnavailableError');
+  equal(
+    snapshot.message,
+    'a snapshot unit of work cannot join a transaction that did not open as snapshot',
+  );
+  ok(exclusive instanceof ApplicationError);
+  equal(exclusive.name, 'ExclusiveWindowUnavailableError');
+  equal(
+    exclusive.message,
+    'an exclusive unit of work cannot join a transaction that did not open as exclusive',
+  );
 });

@@ -1,9 +1,7 @@
 import type { PageQuery, Warehouse, WarehouseId, WarehouseReader } from '@pazos-dev/inventory-core';
 
 import type { PgSession } from '../pg/index.js';
-import { toWarehouse, type WarehouseRow } from './warehouse-row.js';
-
-const COLUMNS = 'id, name';
+import { toWarehouse, WAREHOUSE_COLUMNS, type WarehouseRow } from './warehouse-row.js';
 
 export class PgWarehouseReader implements WarehouseReader {
   readonly #session: PgSession;
@@ -14,7 +12,7 @@ export class PgWarehouseReader implements WarehouseReader {
 
   async findById(id: WarehouseId): Promise<Warehouse | null> {
     const { rows } = await this.#session.query<WarehouseRow>(
-      `select ${COLUMNS} from warehouse where id = $1`,
+      `select ${WAREHOUSE_COLUMNS} from warehouse where id = $1`,
       [id.value],
     );
 
@@ -26,7 +24,7 @@ export class PgWarehouseReader implements WarehouseReader {
   /** Ordena por id: una pagina sin orden explicito depende del plan y no se puede continuar. */
   async list(query: PageQuery): Promise<readonly Warehouse[]> {
     const { rows } = await this.#session.query<WarehouseRow>(
-      `select ${COLUMNS} from warehouse order by id limit $1 offset $2`,
+      `select ${WAREHOUSE_COLUMNS} from warehouse order by id limit $1 offset $2`,
       [query.limit, query.offset],
     );
 

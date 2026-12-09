@@ -6,22 +6,25 @@ import type {
 } from '@pazos-dev/inventory-core';
 
 import type { PgSession } from '../pg/index.js';
-import { toLocation, type LocationRow } from './location-row.js';
+import { LOCATION_COLUMNS, type LocationRow } from './location-row.js';
+import { PgLocationReader } from './location-reader.js';
 
 export class PgLocationWriter implements LocationWriter {
   readonly #session: PgSession;
+  readonly #locations: PgLocationReader;
 
   constructor(session: PgSession) {
     this.#session = session;
+    this.#locations = new PgLocationReader(session);
   }
 
   async insert(location: Location): Promise<LocationInsertion> {
     const { rows } = await this.#session.query<LocationRow>(
       // El conflicto se pide por id: dos ubicaciones con el mismo codigo en un almacen son un error
       // del esquema, no una identidad tomada, y tienen que fallar en vez de devolver otra fila.
-      `insert into location (id, warehouse_id, segments, code) values ($1, $2, $3, $4)
+      `insert into location (${LOCATION_COLUMNS}, code) values ($1, $2, $3, $4)
        on conflict (id) do nothing
-       returning id, warehouse_id, segments`,
+       returning ${LOCATION_COLUMNS}`,
       [location.id.value, location.warehouseId.value, [...location.segments], location.code],
     );
 
@@ -30,8 +33,16 @@ export class PgLocationWriter implements LocationWriter {
       return { status: 'inserted' };
     }
 
-    // El conflicto dice que la fila existia; se lee la guardada, no la intentada.
-    return { status: 'idTaken', location: await this.#stored(location.id) };
+    // El conflicto dice que la fila existia; se lee la guardada, no la intentada. Si ya no esta, otra
+    // transaccion la borro en el medio y el puerto no tiene una respuesta para eso.
+    const stored = await this.#locations.findById(location.id);
+    if (stored === null) {
+      throw new Error(
+        `the location ${location.id.value} was taken and then removed by another transaction`,
+      );
+    }
+
+    return { status: 'idTaken', location: stored };
   }
 
   /**
@@ -54,23 +65,5 @@ export class PgLocationWriter implements LocationWriter {
     );
 
     return (rowCount ?? 0) > 0;
-  }
-
-  /**
-   * Solo se llega aca con un conflicto de identidad, que implica una fila. Si ya no esta, otra
-   * transaccion la borro en el medio y el puerto no tiene una respuesta para eso.
-   */
-  async #stored(id: LocationId): Promise<Location> {
-    const { rows } = await this.#session.query<LocationRow>(
-      'select id, warehouse_id, segments from location where id = $1',
-      [id.value],
-    );
-
-    const [row] = rows;
-    if (row === undefined) {
-      throw new Error(`the location ${id.value} was taken and then removed by another transaction`);
-    }
-
-    return toLocation(row);
   }
 }
