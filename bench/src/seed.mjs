@@ -53,6 +53,16 @@ export function seedPlan({ rows, articles, warehouses, movements }) {
     );
   }
 
+  // El piso es tan obligatorio como el techo: con menos compras que existencias hay filas que ningun
+  // movimiento explica, y la reconstruccion las borra al reemplazar la proyeccion —el bench mediria
+  // otro conjunto de datos y lo reportaria como exito—.
+  if (movements > 0 && movements < rows) {
+    throw new Error(
+      `--movements=${movements} no alcanza para --rows=${rows}: cada existencia necesita al menos una ` +
+        'compra que la explique, o la reconstruccion va a borrar las que no tengan',
+    );
+  }
+
   return { rows, articles, warehouses, movements };
 }
 
