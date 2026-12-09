@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, Stock } from '@pazos-dev/inventory-core';
+import { ArticleId, LocationId, Stock, WarehouseId } from '@pazos-dev/inventory-core';
 
 import { InventoryDb, PgSession } from '../dist/index.js';
 import { createPool, databaseUrl, resetDatabase } from './support/database.mjs';
-import { seedWarehouse } from './support/seed.mjs';
+import { seedLocation, seedWarehouse } from './support/seed.mjs';
 
 const pool = createPool();
 
@@ -23,9 +23,10 @@ function stock(quantity) {
   });
 }
 
-test('the facade hands over every port on the session it was built with', async () => {
+test('the ports the facade hands over share one session', async () => {
   await resetDatabase(pool);
   await seedWarehouse(pool, 'WH-1', 'Central');
+  await seedLocation(pool, { id: 'LOC-1', warehouseId: 'WH-1', segments: ['A', '1'], code: 'LOC-1' });
 
   const db = InventoryDb.fromSession(new PgSession(pool));
 
@@ -42,6 +43,13 @@ test('the facade hands over every port on the session it was built with', async 
   assert.deepEqual(
     warehouses.map((warehouse) => warehouse.id.value),
     ['WH-1'],
+  );
+
+  // Otro grupo de puertos, la misma sesion: el directorio de ubicaciones responde por la sesion que
+  // armo la fachada y no por una propia.
+  assert.equal(
+    await db.locations.directory.existsIn(new WarehouseId('WH-1'), new LocationId('LOC-1')),
+    true,
   );
 });
 
@@ -83,5 +91,20 @@ test('a pool the facade opened is closed with it', async () => {
 
   await db.close();
 
+  await assert.rejects(db.session.query('select 1'));
+});
+
+test('a connection string configures the facade, and closing it twice is a no-op', async () => {
+  const db = InventoryDb.connect(databaseUrl);
+
+  const { rows } = await db.session.query('select 1 as one');
+
+  assert.equal(rows[0].one, 1);
+
+  await db.close();
+  await db.close();
+
+  // El segundo cierre no puede terminar dos veces el mismo pool: `pg` responde con un error y el
+  // `finally` de un apagado ya hecho lo convertiria en un rechazo que nadie espera.
   await assert.rejects(db.session.query('select 1'));
 });

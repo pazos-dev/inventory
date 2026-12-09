@@ -51,7 +51,7 @@ export class InventoryDb {
     readonly writer: PgReservationWriter;
   };
 
-  readonly #owned: Pool | null;
+  #owned: Pool | null;
 
   private constructor(session: PgSession, owned: Pool | null) {
     this.session = session;
@@ -99,8 +99,8 @@ export class InventoryDb {
   }
 
   /**
-   * Una sesion que ya existe: es la forma de compartir el canal con lo que se armo antes, y la que
-   * usan las pruebas que necesitan dos conexiones para mirar una carrera.
+   * Una sesion que ya existe: la forma de compartir el canal con lo que se armo antes, o de mirar dos
+   * conexiones de la misma base armando dos sesiones y una fachada por sesion.
    */
   static fromSession(session: PgSession): InventoryDb {
     return new InventoryDb(session, null);
@@ -123,8 +123,16 @@ export class InventoryDb {
     };
   }
 
-  /** Cierra el pool solo si lo abrio esta instancia; una sesion prestada no se cierra desde aca. */
+  /**
+   * Cierra el pool solo si lo abrio esta instancia; una sesion prestada no se cierra desde aca.
+   *
+   * Se suelta la referencia antes de cerrar, asi que llamarlo dos veces —o desde un `finally` que ya
+   * paso por aca— es un no-op en vez del error de `pg` al terminar dos veces el mismo pool.
+   */
   async close(): Promise<void> {
-    await this.#owned?.end();
+    const owned = this.#owned;
+    this.#owned = null;
+
+    await owned?.end();
   }
 }

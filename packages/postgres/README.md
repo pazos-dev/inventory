@@ -28,9 +28,9 @@ await db.close(); // cierra el pool que abrió esta instancia
 
 `InventoryDb` es el llamado general: arma la sesión una vez y de ahí salen todos los puertos, por
 grupo y con el nombre de la tabla —`warehouses`, `locations`, `movements`, `stocks`, `minimums`,
-`reservations` y `unitOfWork`—. Son once clases que comparten la misma base, y una que se quede con
-otra es un error que no se ve hasta que los datos no cuadran; por eso la fachada es el camino normal
-y no una comodidad.
+`reservations` y `unitOfWork`—. Lo que comparten no es la base sino la **sesión**: dos puertos sobre
+dos sesiones de la misma base siguen sin verse lo que escribe la otra transacción, y eso no se nota
+hasta que los datos no cuadran. Por eso la fachada es el camino normal y no una comodidad.
 
 Se arma de tres formas: `connect(config)` abre su propio pool y `close()` lo cierra; `fromPool(pool)`
 y `fromSession(session)` usan uno que ya es de quien llama y `close()` no lo toca. La última es la que

@@ -117,4 +117,11 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   de conexión, así que pasar los repositorios a estáticos obliga a una sesión global y rompe los
   tests que miran dos conexiones—. `InventoryDb` (`connect`/`fromPool`/`fromSession`, `close`,
   `movementDependencies(articles)`) es el llamado general; los repositorios conservan la sesión.
+- **L11** — Review nativa de la fachada: **aprobada** (linaje `review-2a8b195195d0e7de`, 5 archivos,
+  tres lentes) y quemada. La primera corrida del grupo de reviewers se perdió sin admitir nada —misma
+  revisión ofrecida—, así que se relanzó una vez y la segunda entró. Los cinco advisories quedaron
+  cerrados en el commit siguiente: `close()` no era idempotente y el segundo cierre reventaba con el
+  error de `pg` (el bug real; probado neutralizando el arreglo), el README decía "la misma base"
+  cuando lo que hay que compartir es la sesión, el nombre de un test prometía todos los puertos y
+  tocaba dos, y la rama de config por string y el doble cierre no estaban probados.
 
