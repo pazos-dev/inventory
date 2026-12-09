@@ -18,8 +18,8 @@ const CHUNK = 5000;
  * La referencia de las compras que siembra el bench.
  *
  * El historial no la interpreta —es un documento opaco, como un remito— y aca sirve para contar lo
- * sembrado sin confundirlo con los movimientos que dejan las corridas del modo `engine`: sin esto,
- * despues de un `register` el conteo de `movement` ya no dice si el historial del bench esta puesto.
+ * sembrado sin confundirlo con los movimientos que dejan las corridas de registro: sin esto,
+ * despues de una corrida el conteo de `movement` ya no dice si el historial del bench esta puesto.
  */
 const SEEDED_REFERENCE = 'BENCH-SEED';
 
@@ -29,7 +29,7 @@ const SEEDED_REFERENCE = 'BENCH-SEED';
 const FIRST_OCCURRED_AT = Date.UTC(2025, 0, 1);
 const OCCURRED_AT_STEP_MS = 60_000;
 
-export function seedPlan({ rows, articles, warehouses, movements }) {
+export function seedPlan({ rows, articles, warehouses, movements, quantity = 0 }) {
   if (rows < 1) {
     throw new Error('--rows tiene que ser 1 o mas');
   }
@@ -42,9 +42,14 @@ export function seedPlan({ rows, articles, warehouses, movements }) {
     throw new Error('--movements no puede ser negativo');
   }
 
+  // Cero no es una cantidad: es el reparto de 1 a 500 que el bench siembra desde siempre.
+  if (quantity < 0) {
+    throw new Error('--quantity no puede ser negativo');
+  }
+
   // El tope se valida aca y no al sembrar: una siembra que se corta a la mitad deja la base con
   // existencias que ningun historial explica, que es exactamente el estado que el bench no quiere.
-  const capacity = totalCapacity(rows);
+  const capacity = totalCapacity(rows, quantity);
 
   if (movements > capacity) {
     throw new Error(
@@ -63,23 +68,28 @@ export function seedPlan({ rows, articles, warehouses, movements }) {
     );
   }
 
-  return { rows, articles, warehouses, movements };
+  return { rows, quantity, articles, warehouses, movements };
 }
 
 /** La suma de las cantidades de las `rows` existencias: cada movimiento necesita al menos una unidad. */
-function totalCapacity(rows) {
+function totalCapacity(rows, quantity) {
   let capacity = 0;
 
   for (let index = 0; index < rows; index += 1) {
-    capacity += quantityOf(index);
+    capacity += quantityOf(quantity, index);
   }
 
   return capacity;
 }
 
-/** La cantidad de la existencia `index`, sin armar la fila entera: la comparten el stock y el historial. */
-function quantityOf(index) {
-  return 1 + ((index * 37) % 500);
+/**
+ * La cantidad de la existencia `index`, sin armar la fila entera: la comparten el stock y el historial.
+ *
+ * Sin `--quantity` es el reparto de 1 a 500 que el bench siempre sembro; con un valor, todas las
+ * filas tienen esa cantidad, que es lo que una mezcla con salidas necesita para no quedarse sin stock.
+ */
+function quantityOf(quantity, index) {
+  return quantity > 0 ? quantity : 1 + ((index * 37) % 500);
 }
 
 /**
@@ -95,11 +105,37 @@ export function seedRow(plan, index) {
 
   return {
     articleId: `ART-${(index % plan.articles) + 1}`,
-    warehouseId: `WH-${warehouseNumber + 1}`,
+    warehouseId: warehouseIdOf(warehouseNumber + 1),
     lotId: lot(lotSlot, round),
-    locationId: locationSlot === 0 ? null : `LOC-${warehouseNumber + 1}-${locationSlot}`,
-    quantity: quantityOf(index),
+    locationId: locationSlot === 0 ? null : locationIdsOf(warehouseNumber + 1)[locationSlot - 1],
+    quantity: quantityOf(plan.quantity, index),
   };
+}
+
+function warehouseIdOf(warehouse) {
+  return `WH-${warehouse}`;
+}
+
+function locationIdsOf(warehouse) {
+  return Array.from(
+    { length: LOCATIONS_PER_WAREHOUSE },
+    (_, index) => `LOC-${warehouse}-${index + 1}`,
+  );
+}
+
+/**
+ * Las ubicaciones que la siembra deja en el directorio, por almacen: el bench las conoce por la misma
+ * razon que la base —la tabla `location`—, asi que un traslado puede apuntar a cualquiera de ellas y
+ * no solo a las que cayeron en el muestreo del registro.
+ */
+export function seededLocations(warehouses) {
+  const byWarehouse = new Map();
+
+  for (let warehouse = 1; warehouse <= warehouses; warehouse += 1) {
+    byWarehouse.set(warehouseIdOf(warehouse), locationIdsOf(warehouse));
+  }
+
+  return byWarehouse;
 }
 
 function lot(lotSlot, round) {
@@ -172,7 +208,7 @@ async function seedWarehouses(pool, warehouses) {
   const names = [];
 
   for (let warehouse = 1; warehouse <= warehouses; warehouse += 1) {
-    ids.push(`WH-${warehouse}`);
+    ids.push(warehouseIdOf(warehouse));
     names.push(`Almacen ${warehouse}`);
   }
 
@@ -184,12 +220,10 @@ async function seedWarehouses(pool, warehouses) {
   // Las ubicaciones son tres por almacen: una fila por ubicacion alcanza y se lee mejor que un
   // `unnest` de un arreglo de arreglos, que Postgres aplana.
   for (let warehouse = 1; warehouse <= warehouses; warehouse += 1) {
-    for (let location = 1; location <= LOCATIONS_PER_WAREHOUSE; location += 1) {
-      const id = `LOC-${warehouse}-${location}`;
-
+    for (const locationId of locationIdsOf(warehouse)) {
       await pool.query(
         'insert into location (id, warehouse_id, segments, code) values ($1, $2, $3, $4)',
-        [id, `WH-${warehouse}`, ['BENCH', String(location)], id],
+        [locationId, warehouseIdOf(warehouse), ['BENCH', String(locationId.at(-1))], locationId],
       );
     }
   }
@@ -242,7 +276,7 @@ function movementCounts(plan) {
 
   for (let index = 0; index < plan.rows; index += 1) {
     const wanted = base + (index < extra ? 1 : 0);
-    const count = Math.min(wanted, quantityOf(index));
+    const count = Math.min(wanted, quantityOf(plan.quantity, index));
 
     counts[index] = count;
     assigned += count;
@@ -251,7 +285,7 @@ function movementCounts(plan) {
   let remaining = plan.movements - assigned;
 
   for (let index = 0; index < plan.rows && remaining > 0; index += 1) {
-    const taken = Math.min(quantityOf(index) - counts[index], remaining);
+    const taken = Math.min(quantityOf(plan.quantity, index) - counts[index], remaining);
 
     counts[index] += taken;
     remaining -= taken;

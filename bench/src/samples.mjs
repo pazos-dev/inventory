@@ -80,15 +80,6 @@ function registerIdentities(rows) {
   return [...seen.values()];
 }
 
-/** Lo que el registro pregunta antes de abrir la transaccion: la ubicacion es de su almacen. */
-export function knownLocations(identities) {
-  return new Set(
-    identities
-      .filter((identity) => identity.locationId !== null)
-      .map((identity) => `${identity.warehouseId}|${identity.locationId}`),
-  );
-}
-
 /** Una ventana corrediza sobre el pool: cada llamada pide `size` valores distintos de la anterior. */
 export function rotating(values, size) {
   let cursor = 0;

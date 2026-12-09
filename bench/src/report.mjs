@@ -1,5 +1,8 @@
 const INTEGER = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 0 });
 
+/** Las operaciones de registro que sacan unidades: son las que pueden quedarse sin existencia. */
+const DECREASING = ['register-out', 'register-transfer'];
+
 /** Percentil por rango mas cercano: el indice no se interpola, es la latencia de una llamada real. */
 export function percentile(sorted, fraction) {
   if (sorted.length === 0) {
@@ -54,10 +57,11 @@ export function printSetup({ mode, plan, seeding, options, samples, url, poolSiz
   const seeded = seeding.seeded
     ? `sembradas ahora en ${(seeding.elapsedMs / 1000).toFixed(1)} s`
     : 'ya estaban sembradas';
+  const quantity = plan.quantity > 0 ? INTEGER.format(plan.quantity) : '1-500';
 
   console.log(`base: ${url}  tamano: ${megabytes(databaseBytes)}`);
   console.log(
-    `modo: ${mode}  filas: ${INTEGER.format(plan.rows)}  ` +
+    `modo: ${mode}  filas: ${INTEGER.format(plan.rows)}  cantidad por fila: ${quantity}  ` +
       `movimientos: ${INTEGER.format(plan.movements)} (${seeded})  ` +
       `articulos: ${INTEGER.format(plan.articles)}  almacenes: ${plan.warehouses}`,
   );
@@ -72,6 +76,18 @@ export function printSetup({ mode, plan, seeding, options, samples, url, poolSiz
     `muestras: ${samples.keys.length} existencias, ${samples.pairs.length} pares, ` +
       `${samples.register.length} identidades de registro`,
   );
+
+  // Con el reparto de 1 a 500 una salida sobre la identidad de una sola unidad se rechaza: la carga
+  // mediria rechazos. Se avisa aca y no se cambia el plan a espaldas de quien corre el bench.
+  const decreasing = options.operations.filter(({ name }) => DECREASING.includes(name));
+
+  if (plan.quantity === 0 && decreasing.length > 0) {
+    console.log(
+      `aviso: ${decreasing.map(({ name }) => name).join(', ')} consume existencias sembradas de 1 ` +
+        'a 500; con --quantity=N ninguna identidad se queda sin stock (ver README)',
+    );
+  }
+
   console.log('');
 }
 

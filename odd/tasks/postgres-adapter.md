@@ -54,6 +54,9 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   agrega `listAfter` al puerto `MovementReader` (aditivo: `list` queda para las consultas) y la
   reconstruccion pagina por keyset sobre `recorded_seq` con pagina de 1000.
 
+- **S12** — El bench tiene que poder medir movimientos **mezclados y en paralelo**: entradas y salidas
+  pesadas entre si, cinco a la vez, corriendo por el motor. Hoy solo registra compras.
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -83,6 +86,9 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 
 - **T12** — `listAfter` en el puerto, en el contrato y en el adaptador; `StockRebuild` pagina por
   keyset con pagina de 1000; medir antes y despues con el bench. Cubre S11.
+
+- **T13** — Operaciones de salida y traslado con reparto por peso, siembra con cantidad que aguante la
+  corrida, y medición con cinco en paralelo. Cubre S12.
 
 | Tarea | Commits que la sostienen |
 | --- | --- |
@@ -162,4 +168,9 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   `MovementCommands.register`. Verificado corriendo: 50 000 filas, directo secuencial 966 ops/s
   (p50 0,98 ms), motor con concurrencia 4 a 1 067 ops/s (register p50 5,6 ms), `--explain` y `inproc`
   andando. `pnpm check` sigue en 360 core + 123 adapter: el bench no agrega prueba ni tiempo.
+- **L13** — El bench ya mide movimientos **mezclados y en paralelo**: `register-in`, `register-out` y
+  `register-transfer` por `MovementCommands.register`, repartidos por peso, con `--quantity` para que
+  una mezcla con salidas no mida rechazos. Cinco en paralelo sobre 200 000 existencias, reparto 3:2:1:
+  **651 ops/s** en mi corrida y 660-767 en las del worker, 0 errores, p50 6,5 ms. La dispersión entre
+  repeticiones es 7-14 % con load average 7,7 sobre 8 vCPU.
 

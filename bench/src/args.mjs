@@ -4,7 +4,14 @@
 /** Operaciones que cada modalidad sabe correr, con su peso por defecto de 1. */
 export const OPERATIONS = {
   direct: ['findMany', 'findByPairs', 'findByArticle', 'existsInWarehouse'],
-  engine: ['get', 'levels', 'register', 'rebuild'],
+  engine: [
+    'get',
+    'levels',
+    'register-in',
+    'register-out',
+    'register-transfer',
+    'rebuild',
+  ],
 };
 
 /**
@@ -12,17 +19,19 @@ export const OPERATIONS = {
  *
  * `rebuild` queda afuera del modo `engine`: no es una llamada de peticion y respuesta como las otras
  * —una sola corrida tarda segundos, no milisegundos— y ademas toma las tablas del historial y su
- * proyeccion en exclusiva, asi que mezclarla con `register` no mediria ni la reconstruccion ni el
- * registro, y su latencia arruinaria los percentiles de las demas. Se pide con `--ops=rebuild`.
+ * proyeccion en exclusiva, asi que mezclarla con las operaciones de registro no mediria ni la
+ * reconstruccion ni el registro, y su latencia arruinaria los percentiles de las demas. Se pide con
+ * `--ops=rebuild`.
  */
 export const DEFAULT_OPERATIONS = {
   direct: OPERATIONS.direct,
-  engine: ['get', 'levels', 'register'],
+  engine: ['get', 'levels', 'register-in'],
 };
 
 export const DEFAULTS = {
   mode: 'direct',
   rows: 100_000,
+  quantity: 0,
   movements: 0,
   articles: 2000,
   warehouses: 8,
@@ -68,6 +77,7 @@ export function parseArgs(argv) {
         options[name] = text(name, value);
         break;
       case 'rows':
+      case 'quantity':
       case 'articles':
       case 'warehouses':
       case 'keys':
@@ -78,7 +88,9 @@ export function parseArgs(argv) {
         options[name] = integer(
           name,
           value,
-          name === 'duration' || name === 'iterations' || name === 'movements' ? 0 : 1,
+          name === 'duration' || name === 'iterations' || name === 'movements' || name === 'quantity'
+            ? 0
+            : 1,
         );
         break;
       case 'explain':
@@ -131,6 +143,7 @@ export function resolveOptions(options) {
   return {
     mode: options.mode,
     rows: options.rows,
+    quantity: options.quantity,
     movements: options.movements,
     articles: options.articles,
     warehouses: options.warehouses,
@@ -211,6 +224,11 @@ function boolean(name, value) {
 const HELP_FLAGS = [
   ['--mode=direct|engine', DEFAULTS.mode, 'que se mide: el SQL del adaptador o el motor completo'],
   ['--rows', DEFAULTS.rows, 'existencias sembradas en la base del bench'],
+  [
+    '--quantity=0',
+    '0 = 1..500',
+    'unidades por existencia sembrada; 0 deja el reparto de 1 a 500 de siempre',
+  ],
   ['--movements', DEFAULTS.movements, 'compras sembradas que explican esas existencias'],
   ['--articles', DEFAULTS.articles, 'articulos distintos sobre los que se reparten las filas'],
   ['--warehouses', DEFAULTS.warehouses, 'almacenes distintos sobre los que se reparten las filas'],
@@ -240,7 +258,9 @@ export function help() {
     '',
     'Ejemplos:',
     '  pnpm --filter bench run load -- --mode=direct --rows=200000 --keys=10 --concurrency=10 --duration=10',
-    '  pnpm --filter bench run load -- --mode=engine --rows=200000 --concurrency=10 --duration=10 --ops=register,get,levels',
+    '  pnpm --filter bench run load -- --mode=engine --rows=200000 --concurrency=10 --duration=10 --ops=register-in,get,levels',
+    '  pnpm --filter bench run load -- --mode=engine --rows=200000 --quantity=300000 --concurrency=5 --duration=30 \\',
+    '    --ops=register-in,register-out,register-transfer --weights=register-in:3,register-out:2,register-transfer:1',
     '  pnpm --filter bench run load -- --mode=engine --rows=200000 --movements=200000 --ops=rebuild',
   ].join('\n');
 }
