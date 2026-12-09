@@ -33,6 +33,12 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   luego se quieres hacer trigger o view o alguna modificacion que no este todo en un solo archivo,
   anadir indices que no veo ninguno".
 
+- **S8** — "los timeouts primero ... y la doble lectura de `register`". El adaptador tiene que dejar de
+  esperar para siempre: default de `connectionTimeoutMillis` y `statement_timeout` en `connect`,
+  sobreescribibles por quien llama, y `lock_timeout` sin default porque la ventana exclusiva tiene que
+  poder esperar. En `register`, la segunda lectura de reservas se deriva de la que ya se hizo; la de
+  existencias se queda, porque lee lo recién escrito.
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -51,6 +57,8 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **T8** — `schema.sql` pasa a ser un indice de inclusiones sobre `schema/`, un archivo por tabla en
   orden de dependencia, con lugar para `triggers/` y `views/` sin tocar el resto. Se agregan los
   indices que las consultas del adaptador piden, medidos con `EXPLAIN` antes y despues. Cubre S7.
+
+- **T9** — Timeouts por defecto en la fachada y una lectura menos en `register`. Cubre S8.
 
 | Tarea | Commits que la sostienen |
 | --- | --- |

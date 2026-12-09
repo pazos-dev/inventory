@@ -94,6 +94,39 @@ test('a pool the facade opened is closed with it', async () => {
   await assert.rejects(db.session.query('select 1'));
 });
 
+test('a facade from connect bounds the statement by default', async () => {
+  const db = InventoryDb.connect(databaseUrl);
+
+  const { rows } = await db.session.query('show statement_timeout');
+
+  // Sin default, una consulta puede quedarse con su cliente para siempre.
+  assert.equal(rows[0].statement_timeout, '30s');
+
+  await db.close();
+});
+
+test('the caller overrides the default statement timeout', async () => {
+  const db = InventoryDb.connect({ connectionString: databaseUrl, statement_timeout: 5000 });
+
+  const { rows } = await db.session.query('show statement_timeout');
+
+  assert.equal(rows[0].statement_timeout, '5s');
+
+  await db.close();
+});
+
+test('a connection that does not answer is cut instead of waiting forever', async () => {
+  const db = InventoryDb.connect({
+    // Direccion reservada que no enruta: la conexion se queda esperando y solo el timeout la corta.
+    connectionString: 'postgres://postgres@240.0.0.1:5432/inventory_test',
+    connectionTimeoutMillis: 1,
+  });
+
+  await assert.rejects(db.session.query('select 1'));
+
+  await db.close();
+});
+
 test('a connection string configures the facade, and closing it twice is a no-op', async () => {
   const db = InventoryDb.connect(databaseUrl);
 

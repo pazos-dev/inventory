@@ -3,7 +3,7 @@ import { MovementRules } from '../../domain/movement/rules.js';
 import type { Reservation } from '../../domain/reservation/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import { Quantity } from '../../domain/shared/value-objects/quantity.js';
-import { Stock } from '../../domain/stock/index.js';
+import { Stock, type StockMinimum } from '../../domain/stock/index.js';
 import { StockRules } from '../../domain/stock/rules.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
 import { InsufficientAvailableStockError } from '../reservation/index.js';
@@ -142,30 +142,31 @@ function pairAvailable(
 }
 
 /**
- * Avisos de los minimos de los pares que el movimiento toco, en una sola lectura de minimos, otra de
- * existencias y otra de reservas.
+ * Avisos de los minimos de los pares que el movimiento toco, con una sola lectura de existencias.
  *
  * Se calcula despues de escribir porque dentro de la transaccion la lectura devuelve lo que el
- * movimiento dejo: asi el total del par sale del guardado y no hay que recomponerlo aca. Los pares
- * con minimo se leen de una vez con `findByPairs` y sus reservas con `findActiveFor`: un viaje por par
- * seria un viaje extra por cada par dentro de la transaccion. La comparacion es contra la disponible
- * —fisico menos reservado—, asi un par lleno de existencia comprometida igual se repone. Un par sin
- * minimo no avisa, y estar justo en el minimo tampoco.
+ * movimiento dejo: asi el total del par sale del guardado y no hay que recomponerlo aca. Las reservas
+ * no se vuelven a pedir: entre la lectura del registro y este punto lo unico que cambio es la reserva
+ * que el hecho consumio, asi que la foto de despues es la de antes menos esa. La comparacion es
+ * contra la disponible —fisico menos reservado—, asi un par lleno de existencia comprometida igual se
+ * repone. Un par sin minimo no avisa, y estar justo en el minimo tampoco.
  */
 async function minimumAlerts(
   deps: MovementDependencies,
-  movement: Movement,
+  asking: readonly StockMinimum[],
+  active: readonly Reservation[],
+  consumed: Reservation | null,
 ): Promise<readonly StockMinimumAlert[]> {
-  const minimums = await deps.minimums.findMany(affectedPairs(movement));
-  const asking = minimums.filter((minimum) => minimum.minimum !== null);
-
   if (asking.length === 0) {
     return [];
   }
 
   const pairs = asking.map(({ articleId, warehouseId }) => ({ articleId, warehouseId }));
+  // Lee lo que `saveMany` acaba de escribir, no la lectura de antes repetida.
   const physical = pairTotals(await deps.stocks.findByPairs(pairs));
-  const reserved = pairTotals(await deps.reservations.findActiveFor(pairs));
+  const reserved = pairTotals(
+    active.filter((reservation) => consumed === null || !reservation.equals(consumed)),
+  );
   const alerts: StockMinimumAlert[] = [];
 
   for (const minimum of asking) {
@@ -253,10 +254,17 @@ export class MovementCommands {
       // identidad que el efecto toca y el total fisico del par contra el que se mide la disponible.
       // Leerla por identidad con `findMany` seria un viaje mas para el mismo dato.
       const pairStocks = await deps.stocks.findByPairs(pairs);
+      // Los minimos se leen antes de escribir para saber si el aviso necesita las reservas: una
+      // entrada sin minimo no compite con ninguna, asi que pedirlas seria un viaje que no cambia una
+      // decision.
+      const asking = (await deps.minimums.findMany(pairs)).filter(
+        (minimum) => minimum.minimum !== null,
+      );
       // Las activas de esos pares, de una vez: la de la referencia es la que este hecho consume y
-      // las demas son lo que la salida no puede tocar. Una entrada no consulta nada: no compite con
-      // ninguna reserva, asi que pedirlas seria un viaje que no cambia una decision.
-      const active = outbound === null ? [] : await deps.reservations.findActiveFor(pairs);
+      // las demas son lo que la salida no puede tocar. El aviso de abajo deriva de esta lectura y no
+      // la repite, porque el consumo es lo unico que el registro cambia en reservas.
+      const active =
+        outbound === null && asking.length === 0 ? [] : await deps.reservations.findActiveFor(pairs);
       const current = new Map(
         pairStocks.map((stock) => [stockIdentity(stock.articleId, stock), stock] as const),
       );
@@ -302,7 +310,7 @@ export class MovementCommands {
 
       await deps.stocks.saveMany(stocks);
 
-      const alerts = await minimumAlerts(deps, movement);
+      const alerts = await minimumAlerts(deps, asking, active, consumed);
 
       return { status: 'recorded', movement, stocks, alerts };
     });

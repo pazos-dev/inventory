@@ -36,6 +36,41 @@ Se arma de tres formas: `connect(config)` abre su propio pool y `close()` lo cie
 y `fromSession(session)` usan uno que ya es de quien llama y `close()` no lo toca. La última es la que
 usan las pruebas que necesitan dos conexiones a la vez para mirar una carrera.
 
+### Las esperas por defecto
+
+Una fachada que no acota sus esperas puede quedarse esperando para siempre, así que `connect` abre el
+pool con dos límites:
+
+| Ajuste | Default | Qué evita |
+| --- | --- | --- |
+| `connectionTimeoutMillis` | `10000` | el registro esperando un cliente libre del pool que nunca se libera |
+| `statement_timeout` | `30000` | una consulta reteniendo su cliente sin límite y vaciando el pool |
+
+Los dos son defaults y no reglas: quien llama los pisa pasando su propio valor en la config.
+
+`lock_timeout` queda **sin default**: acota sólo la espera por un bloqueo, así que un default cortaría
+antes que el límite del statement y escondería por qué falló. El límite del statement ya acota esa
+espera de todos modos —el `lock table` de la reconstrucción es un statement—, y por eso una ventana que
+no consigue el bloqueo en 30 s **aborta** con `57014` en vez de quedarse esperando. Eso es lo que se
+quiere de una operación de mantenimiento: falla y se puede leer por qué. Quien espere más lo sube, y
+quien quiera que el lock sea el punto de falla lo pide:
+
+```ts
+const db = InventoryDb.connect({
+  connectionString: process.env.DATABASE_URL,
+  statement_timeout: 120_000, // una reconstruccion que espera mas que el default de 30 s
+  lock_timeout: 5000, // y si el lock no llega en 5 s, falla por ahi y no por el statement
+});
+```
+
+Lo que los dos defaults **no** hacen es poner un límite al trabajo adentro de la transacción: una
+reconstrucción larga no se aborta sola, porque cada statement suyo es corto. El límite es de la
+transacción entera, y ese lo decide quien la abre con `idle_in_transaction_session_timeout` o con un
+tope en su propio trabajo.
+
+`fromPool` y `fromSession` reciben un recurso que no es suyo y no le imponen nada: los límites los
+decide quien armó ese pool o esa sesión.
+
 `PgSession` es el canal: envuelve el `pool` de `pg` y expone `query` y `transaction`. `PgUnitOfWork`
 implementa `UnitOfWork` sobre él: `run(work, request?)` abre una transacción, deja el trabajo adentro
 y la cierra; `request.isolation === 'snapshot'` se traduce a `begin isolation level repeatable read`,
@@ -213,7 +248,8 @@ o la que diga `DATABASE_URL`.
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
 motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
-recién aplicado en cada caso. Son **14 suites y 107 pruebas**, más las 8 del lector del esquema y las 4 de la fachada:
+recién aplicado en cada caso. Son **14 suites y 107 pruebas**, más las 8 del lector del esquema y las 8
+de la fachada:
 
 | Área | Suites | Archivo |
 | --- | --- | --- |

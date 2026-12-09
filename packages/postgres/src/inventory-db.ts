@@ -18,6 +18,15 @@ import { PgStockRepository } from './stock/pg-stock-repository.js';
 import { PgWarehouseReader } from './warehouse/warehouse-reader.js';
 import { PgWarehouseWriter } from './warehouse/warehouse-writer.js';
 
+// Una fachada que no acota sus esperas puede colgarse para siempre: el pool esperando un cliente
+// libre y una consulta reteniendo el suyo. Son defaults y no constantes del pool porque quien llama
+// los pisa con su propia config. `lock_timeout` no lleva default: acota solo la espera por un bloqueo
+// y su default cortaria antes que el limite del statement. El limite del statement tambien acota esa
+// espera —el `lock table` de la reconstruccion es un statement—, asi que una ventana que no consigue
+// el bloqueo en 30 s aborta en vez de quedarse; quien tenga que esperar mas lo sube.
+const DEFAULT_CONNECTION_TIMEOUT_MILLIS = 10_000;
+const DEFAULT_STATEMENT_TIMEOUT_MILLIS = 30_000;
+
 /**
  * Todos los puertos del motor sobre una misma base, armados de una vez.
  *
@@ -86,21 +95,32 @@ export class InventoryDb {
     Object.freeze(this);
   }
 
-  /** Abre su propio pool: esta instancia es la dueña y `close` lo cierra. */
+  /**
+   * Abre su propio pool: esta instancia es la dueña y `close` lo cierra.
+   *
+   * El pool nace con `connectionTimeoutMillis` y `statement_timeout` acotados; lo que venga en
+   * `config` gana sobre esos defaults.
+   */
   static connect(config: PoolConfig | string): InventoryDb {
-    const pool = new Pool(typeof config === 'string' ? { connectionString: config } : config);
+    const options: PoolConfig = typeof config === 'string' ? { connectionString: config } : config;
+    const pool = new Pool({
+      ...options,
+      connectionTimeoutMillis: options.connectionTimeoutMillis ?? DEFAULT_CONNECTION_TIMEOUT_MILLIS,
+      statement_timeout: options.statement_timeout ?? DEFAULT_STATEMENT_TIMEOUT_MILLIS,
+    });
 
     return new InventoryDb(new PgSession(pool), pool);
   }
 
-  /** Un pool que ya es de quien llama; `close` no lo toca. */
+  /** Un pool que ya es de quien llama; `close` no lo toca y esta fachada no le impone esperas. */
   static fromPool(pool: Pool): InventoryDb {
     return new InventoryDb(new PgSession(pool), null);
   }
 
   /**
    * Una sesion que ya existe: la forma de compartir el canal con lo que se armo antes, o de mirar dos
-   * conexiones de la misma base armando dos sesiones y una fachada por sesion.
+   * conexiones de la misma base armando dos sesiones y una fachada por sesion. Es una sesion ajena,
+   * asi que esta fachada no le impone esperas.
    */
   static fromSession(session: PgSession): InventoryDb {
     return new InventoryDb(session, null);
