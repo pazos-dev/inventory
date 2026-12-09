@@ -19,7 +19,8 @@
   },
   "files": [
     "dist",
-    "schema.sql"
+    "schema.sql",
+    "schema"
   ],
   "publishConfig": {
     "access": "public"

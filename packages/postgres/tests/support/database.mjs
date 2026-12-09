@@ -1,12 +1,11 @@
-import { readFileSync } from 'node:fs';
-
 import { Pool } from 'pg';
 
 import { ensureDatabase } from '../../scripts/ensure-database.mjs';
+import { readSchemaSql } from '../../scripts/schema-sql.mjs';
 
 // La base de los contratos es descartable: `schema.sql` la reconstruye entera y cada caso arranca
-// vacio. No hay datos que conservar y por eso no hay migraciones.
-const schemaFile = new URL('../../schema.sql', import.meta.url);
+// vacio. No hay datos que conservar y por eso no hay migraciones. El cliente no entiende `\ir`, asi
+// que el texto lo arma el lector de `schema/` en el mismo orden que `psql -f`.
 
 export const databaseUrl = ensureDatabase();
 
@@ -24,7 +23,7 @@ export async function ensureSchema(pool) {
   if (schemaApplied) return;
 
   try {
-    await pool.query(readFileSync(schemaFile, 'utf8'));
+    await pool.query(readSchemaSql());
   } catch (error) {
     throw new Error(
       `no se pudo aplicar schema.sql en ${databaseUrl}: ${error.message}\n` +

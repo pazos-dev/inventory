@@ -114,13 +114,67 @@ entero.
 psql "$DATABASE_URL" -f schema.sql
 ```
 
-Deja la base como nueva: el archivo empieza con `drop table ... cascade` y crea las seis tablas
-(`warehouse`, `location`, `movement`, `stock`, `stock_minimum`, `reservation`) con sus claves
-foráneas, sus `check` y sus cinco índices. Volver a correrlo no pide ningún paso previo.
+`schema.sql` es el **índice de inclusiones**. Empieza tirando las seis tablas con `drop table ...
+cascade` y después incluye `schema/<número>-<tabla>.sql`, un archivo por tabla en orden de
+dependencia:
 
-Las pruebas hacen lo mismo por su cuenta: aplican el esquema una vez por proceso y, antes de cada
+| Archivo | Tabla |
+| --- | --- |
+| `schema/01-warehouse.sql` | `warehouse` |
+| `schema/02-location.sql` | `location` |
+| `schema/03-movement.sql` | `movement` |
+| `schema/04-stock.sql` | `stock` |
+| `schema/05-stock-minimum.sql` | `stock_minimum` |
+| `schema/06-reservation.sql` | `reservation` |
+
+Cada archivo trae su tabla y sus índices. El `\ir` de psql resuelve la ruta contra el archivo que lo
+incluye y no contra el directorio desde donde se corre, así que la reconstrucción funciona igual
+desde cualquier lado; el `cascade` del `drop` se lleva claves foráneas e índices, así que volver a
+correrlo no pide ningún paso previo.
+
+**Cómo entra un archivo nuevo al orden.** Un prefijo numérico de dos dígitos que respete las
+dependencias —una tabla antes que las que la referencian— y una línea `\ir schema/<archivo>` en
+`schema.sql`, en ese mismo orden. Las tablas van en la raíz de `schema/`; los triggers y las vistas
+tienen su carpeta reservada (`schema/triggers/`, `schema/views/`) y se incluyen después de las
+tablas, con su propia numeración. Un archivo de `schema/` que la entrada no incluya deja en rojo
+`tests/support/schema-sql.test.mjs`, que también comprueba que el `drop` de cada tabla vaya antes de
+su `create`.
+
+Las pruebas no pueden mandarle el archivo a `pg` tal cual, porque el cliente no entiende `\ir`:
+`scripts/schema-sql.mjs` arma el texto en el mismo orden que `psql -f` y falla ante cualquier otro
+meta-comando en vez de saltearlo en silencio. Aplican el esquema una vez por proceso y, antes de cada
 caso, dejan las tablas vacías con
 `truncate warehouse, location, movement, stock, stock_minimum, reservation restart identity cascade`.
+
+### Los índices
+
+Trece índices explícitos, ninguno por si acaso: cada uno sirve a una consulta del adaptador o al
+chequeo de una clave foránea en un `delete`.
+
+| Índice | Lo que lo pide |
+| --- | --- |
+| `movement_article` `(article_id, recorded_seq)` | `MovementReader.findByArticle`: filtra por artículo y pagina en orden de registro |
+| `movement_reference` `(reference)` | `MovementReader.findByReference` |
+| `movement_origin_warehouse` · `movement_destination_warehouse` · `movement_origin_location` · `movement_destination_location` | el chequeo de la clave foránea que dispara `WarehouseWriter.delete` / `LocationWriter.delete` |
+| `stock_warehouse` `(warehouse_id)` | `StockReader.existsInWarehouse` y el mismo chequeo en `delete from warehouse` |
+| `stock_location` `(location_id) where location_id is not null` | `StockReader.findByLocation` y el chequeo en `delete from location` |
+| `stock_minimum_warehouse` `(warehouse_id)` | el chequeo de la clave foránea: el almacén va segundo en la clave primaria |
+| `reservation_active_pair` `(article_id, warehouse_id) where status = 'active'` | `ReservationReader.findActiveFor` |
+| `reservation_reference` `(reference)` | `ReservationReader.findByReference` |
+| `reservation_warehouse` · `reservation_location` | el chequeo de la clave foránea; el índice del par activo no sirve porque el almacén va segundo y no filtra por estado |
+
+No hay índices que repitan las columnas iniciales de otro: el único de `stock`
+`(article_id, warehouse_id, lot_id, location_id)` ya sirve a `findMany`, `findByPairs` y
+`findByArticle`, y el único de `location` `(warehouse_id, code)` sirve a `listByWarehouse` y al
+chequeo de su clave foránea, así que no llevan índice propio. El orden de `MovementReader.list` sale
+del único de `recorded_seq`.
+
+Se midieron con `EXPLAIN (ANALYZE, BUFFERS)` sobre 200 000 movimientos, 60 000 existencias, 40 000
+reservas, 20 000 ubicaciones y 2 000 almacenes, con el esquema de antes y el de después. Dos
+resultados que no se ven en la tabla: `findByReference` de movimientos probó
+`(reference, recorded_seq)` para ahorrarse el `Sort` y el planner lo ignoró igual —prefiere el
+bitmap scan y ordenar después—, así que quedó de una columna; y con dos claves `findMany` prefiere
+un hash semi join con recorrido completo de `stock`, sin índice que lo cambie, en las dos versiones.
 
 ### Sin `DATABASE_URL`: clúster descartable
 
@@ -147,7 +201,7 @@ o la que diga `DATABASE_URL`.
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
 motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
-recién aplicado en cada caso. Son **14 suites y 91 pruebas**:
+recién aplicado en cada caso. Son **14 suites y 107 pruebas**, más las 8 del lector del esquema:
 
 | Área | Suites | Archivo |
 | --- | --- | --- |
@@ -169,7 +223,8 @@ pregunta si una ubicación pertenece a un almacén, y esa columna existe acá.
 El runner es **serial a propósito**: `scripts/run-tests.mjs` descubre `tests/**/*.test.mjs` y corre
 `node --test --test-concurrency=1`. Hay una sola base para todo el paquete y cada caso arranca con
 `truncate ... cascade`, así que dos archivos a la vez se borrarían las filas entre ellos. El orden
-serial es parte del examen, no una preferencia de velocidad.
+serial es parte del examen, no una preferencia de velocidad. `tests/support/schema-sql.test.mjs` es
+la excepción que no toca la base: comprueba el corte de `schema/` y el lector que lo arma.
 
 ## Del puerto a la tabla
 

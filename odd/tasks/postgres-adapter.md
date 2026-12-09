@@ -29,6 +29,10 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   misma transacción del registro, o escribir de forma relativa. Un `saveMany` absoluto sobre una base
   leída sin bloqueo es el lost update.
 
+- **S7** — "lo proximo es llevar el schema a una carpeta para dividirlo por cada tabla o modulos por si
+  luego se quieres hacer trigger o view o alguna modificacion que no este todo en un solo archivo,
+  anadir indices que no veo ninguno".
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -43,6 +47,10 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   implementación sobre un bloqueo que valga también para la identidad que todavía no existe. Test RED
   primero. Cubre S6.
 
+
+- **T8** — `schema.sql` pasa a ser un indice de inclusiones sobre `schema/`, un archivo por tabla en
+  orden de dependencia, con lugar para `triggers/` y `views/` sin tocar el resto. Se agregan los
+  indices que las consultas del adaptador piden, medidos con `EXPLAIN` antes y despues. Cubre S7.
 
 | Tarea | Commits que la sostienen |
 | --- | --- |
