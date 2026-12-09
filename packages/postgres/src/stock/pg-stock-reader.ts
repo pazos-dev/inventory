@@ -52,17 +52,25 @@ export class PgStockReader implements StockReader {
       return [];
     }
 
+    // Las dos primeras columnas van como predicado suelto y no solo adentro del `exists`: es lo que le
+    // da al indice unico un predicado guia con el que entrar. Sin eso el planificador no puede usar
+    // `is not distinct from` como condicion de indice, estima diez filas pedidas y elige un hash semi
+    // join con recorrido completo de `stock` —234 ms contra 0,5 ms por una sola clave, medido sobre
+    // 200 000 existencias—. Angostar por articulo y almacen no cambia el resultado: toda fila que
+    // satisface el `exists` tiene esas dos columnas iguales a las de alguna clave pedida.
     const { rows } = await this.session.query<StockRow>(
       `${SELECT_STOCK}
-        where exists (
-          select 1
-          from unnest($1::text[], $2::text[], $3::text[], $4::text[])
-            as asked (article_id, warehouse_id, lot_id, location_id)
-          where asked.article_id = stock.article_id
-            and asked.warehouse_id = stock.warehouse_id
-            and asked.lot_id is not distinct from stock.lot_id
-            and asked.location_id is not distinct from stock.location_id
-        )`,
+        where stock.article_id = any($1::text[])
+          and stock.warehouse_id = any($2::text[])
+          and exists (
+            select 1
+            from unnest($1::text[], $2::text[], $3::text[], $4::text[])
+              as asked (article_id, warehouse_id, lot_id, location_id)
+            where asked.article_id = stock.article_id
+              and asked.warehouse_id = stock.warehouse_id
+              and asked.lot_id is not distinct from stock.lot_id
+              and asked.location_id is not distinct from stock.location_id
+          )`,
       [
         keys.map((key) => key.articleId.value),
         keys.map((key) => key.warehouseId.value),

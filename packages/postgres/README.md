@@ -211,17 +211,27 @@ chequeo de una clave foránea en un `delete`.
 | `reservation_warehouse` · `reservation_location` | el chequeo de la clave foránea; el índice del par activo no sirve porque el almacén va segundo y no filtra por estado |
 
 No hay índices que repitan las columnas iniciales de otro: el único de `stock`
-`(article_id, warehouse_id, lot_id, location_id)` ya sirve a `findMany`, `findByPairs` y
-`findByArticle`, y el único de `location` `(warehouse_id, code)` sirve a `listByWarehouse` y al
-chequeo de su clave foránea, así que no llevan índice propio. El orden de `MovementReader.list` sale
-del único de `recorded_seq`.
+`(article_id, warehouse_id, lot_id, location_id)` sirve a `findMany`, `findByPairs` y `findByArticle`,
+y el único de `location` `(warehouse_id, code)` sirve a `listByWarehouse` y al chequeo de su clave
+foránea, así que no llevan índice propio. El orden de `MovementReader.list` sale del único de
+`recorded_seq`.
+
+Servirse de ese único no es automático: `findMany` tuvo que ganarse el predicado guía. Con la
+comparación sólo adentro del `exists`, `is not distinct from` no puede ser condición de índice, el
+planificador estima diez filas pedidas y elige un hash semi join que recorre `stock` entero: una sola
+clave costaba **234 ms** sobre 200 000 existencias. Con `article_id = any(...)` y
+`warehouse_id = any(...)` sueltos —que no cambian el resultado, porque toda fila que satisface el
+`exists` tiene esas columnas iguales a las de alguna clave—, el plan pasa a bitmap index scan y la
+misma lectura tarda **0,5 ms**; con cien claves, 1,8 ms contra 53 ms. `findByPairs` no lo necesita:
+con el `unnest` de dos columnas el planificador ya elige un nested loop con una búsqueda por par, y
+agregarle el predicado lo empeora (0,6 ms a 2,7 ms con diez pares).
 
 Se midieron con `EXPLAIN (ANALYZE, BUFFERS)` sobre 200 000 movimientos, 60 000 existencias, 40 000
 reservas, 20 000 ubicaciones y 2 000 almacenes, con el esquema de antes y el de después. Dos
 resultados que no se ven en la tabla: `findByReference` de movimientos probó
 `(reference, recorded_seq)` para ahorrarse el `Sort` y el planner lo ignoró igual —prefiere el
-bitmap scan y ordenar después—, así que quedó de una columna; y con dos claves `findMany` prefiere
-un hash semi join con recorrido completo de `stock`, sin índice que lo cambie, en las dos versiones.
+bitmap scan y ordenar después—, así que quedó de una columna; y el recorrido completo de `stock` por parte de `findMany` quedó
+medido: 234 ms por una clave y 54 ms por cien, contra 0,5 ms y 1,8 ms con el predicado guía.
 
 ### Sin `DATABASE_URL`: clúster descartable
 
