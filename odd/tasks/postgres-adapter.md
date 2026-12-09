@@ -39,6 +39,12 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   poder esperar. En `register`, la segunda lectura de reservas se deriva de la que ya se hizo; la de
   existencias se queda, porque lee lo recién escrito.
 
+- **S9** — "vas hacer un afuera de postgress una carpera para hacer pruebas de carga directa a postgres o
+  pasando por el engine y que una pueda decidir cuanto le mee hay librerias que ayudan a eso puedes
+  instalarlas como -D". Carpeta `bench/` fuera de `packages/`, en el workspace como paquete privado:
+  dos modos —SQL directo y a través del motor— con cantidad de filas, operaciones, concurrencia y
+  duración configurables, percentiles y `--explain`.
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -59,6 +65,9 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   indices que las consultas del adaptador piden, medidos con `EXPLAIN` antes y despues. Cubre S7.
 
 - **T9** — Timeouts por defecto en la fachada y una lectura menos en `register`. Cubre S8.
+
+- **T10** — `bench/`: generador de datos, driver de carga con concurrencia, comparación in-process con
+  `tinybench` como devDependency y README con los comandos. Cubre S9.
 
 | Tarea | Commits que la sostienen |
 | --- | --- |
@@ -132,4 +141,10 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   error de `pg` (el bug real; probado neutralizando el arreglo), el README decía "la misma base"
   cuando lo que hay que compartir es la sesión, el nombre de un test prometía todos los puertos y
   tocaba dos, y la rama de config por string y el doble cierre no estaban probados.
+- **L12** — `bench/` quedó como paquete privado del workspace, fuera de `packages/`, con `tinybench`
+  como devDependency sólo para lo in-process. Dos modos sobre el mismo sembrador y el mismo driver:
+  `direct` manda el SQL copiado del lector y `engine` va por `InventoryDb`, `StockQueries` y
+  `MovementCommands.register`. Verificado corriendo: 50 000 filas, directo secuencial 966 ops/s
+  (p50 0,98 ms), motor con concurrencia 4 a 1 067 ops/s (register p50 5,6 ms), `--explain` y `inproc`
+  andando. `pnpm check` sigue en 360 core + 123 adapter: el bench no agrega prueba ni tiempo.
 
