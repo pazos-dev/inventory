@@ -1,11 +1,12 @@
 import { InventoryDb } from '@pazos-dev/inventory-postgres';
 
 import { UsageError, help, parseArgs, resolveOptions } from '../src/args.mjs';
-import { benchDatabaseUrl, openPool } from '../src/database.mjs';
+import { benchDatabaseUrl, databaseSize, openPool } from '../src/database.mjs';
 import { directOperations } from '../src/direct.mjs';
 import { runLoad } from '../src/driver.mjs';
 import { engineOperations } from '../src/engine.mjs';
-import { printSetup, printTable, summarize } from '../src/report.mjs';
+import { REBUILD_PAGE_SIZE, REBUILD_RUNS, measureRebuild } from '../src/rebuild.mjs';
+import { printRebuild, printSetup, printTable, summarize } from '../src/report.mjs';
 import { sampleIdentities } from '../src/samples.mjs';
 import { seed, seedPlan } from '../src/seed.mjs';
 import { explainAll } from '../src/sql.mjs';
@@ -23,6 +24,11 @@ async function main(argv) {
   const options = resolveOptions(parsed);
   const plan = seedPlan(options);
   const poolSize = options.concurrency + 2;
+  // La reconstruccion se corre aparte del driver: no es una llamada que se repita hasta una cuota,
+  // es una operacion que lee el historial entero una vez y termina. Mezclarla con las demas daria
+  // una latencia de segundos en la misma tabla que mide milisegundos.
+  const rebuild = options.operations.some(({ name }) => name === 'rebuild');
+  const driven = options.operations.filter(({ name }) => name !== 'rebuild');
 
   const url = await benchDatabaseUrl();
   const seeder = openPool(url, 2);
@@ -33,7 +39,16 @@ async function main(argv) {
     const seeding = await seed(seeder, plan, { reseed: options.reseed });
     const samples = await sampleIdentities(seeder, { ...options, rows: plan.rows });
 
-    printSetup({ mode: options.mode, plan, seeding, options, samples, url, poolSize });
+    printSetup({
+      mode: options.mode,
+      plan,
+      seeding,
+      options,
+      samples,
+      url,
+      poolSize,
+      databaseBytes: await databaseSize(seeder),
+    });
 
     if (options.explain) {
       await explainAll(seeder, {
@@ -53,11 +68,36 @@ async function main(argv) {
         pool: loadPool,
         samples,
         keys: options.keys,
-        operations: options.operations,
+        operations: driven,
       });
     } else {
-      db = InventoryDb.connect({ connectionString: url, max: poolSize });
-      operations = engineOperations({ db, samples, operations: options.operations });
+      db = InventoryDb.connect({
+        connectionString: url,
+        max: poolSize,
+        // La reconstruccion pagina por keyset, asi que ninguna lectura se pasea por el indice; lo que
+        // puede pasarse del default de 30 s del adaptador es la escritura entera de la proyeccion en un
+        // millon de filas, y cortarla mediria el timeout, no la reconstruccion.
+        ...(rebuild ? { statement_timeout: 120_000 } : {}),
+      });
+
+      if (rebuild) {
+        // Una sola operacion en la corrida es la reconstruccion: `--iterations` pasa a ser cuantas
+        // veces se repite, que es la unica forma de medir un millon de movimientos sin esperar tres
+        // reconstrucciones de veinte minutos.
+        const runs =
+          driven.length === 0 && options.iterations > 0 ? options.iterations : REBUILD_RUNS;
+
+        printRebuild({
+          results: await measureRebuild({ db, runs }),
+          pageSize: REBUILD_PAGE_SIZE,
+        });
+      }
+
+      operations = engineOperations({ db, samples, operations: driven });
+    }
+
+    if (operations.length === 0) {
+      return;
     }
 
     const result = await runLoad({

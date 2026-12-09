@@ -50,14 +50,15 @@ export function summarize(result) {
   };
 }
 
-export function printSetup({ mode, plan, seeding, options, samples, url, poolSize }) {
+export function printSetup({ mode, plan, seeding, options, samples, url, poolSize, databaseBytes }) {
   const seeded = seeding.seeded
     ? `sembradas ahora en ${(seeding.elapsedMs / 1000).toFixed(1)} s`
     : 'ya estaban sembradas';
 
-  console.log(`base: ${url}`);
+  console.log(`base: ${url}  tamano: ${megabytes(databaseBytes)}`);
   console.log(
-    `modo: ${mode}  filas: ${INTEGER.format(plan.rows)} (${seeded})  ` +
+    `modo: ${mode}  filas: ${INTEGER.format(plan.rows)}  ` +
+      `movimientos: ${INTEGER.format(plan.movements)} (${seeded})  ` +
       `articulos: ${INTEGER.format(plan.articles)}  almacenes: ${plan.warehouses}`,
   );
   console.log(
@@ -108,4 +109,45 @@ export function printTable(summary) {
     const first = row.firstError === undefined ? '' : ` — primera: ${row.firstError}`;
     console.log(`errores de ${row.name}: ${row.errors}${first}`);
   }
+}
+
+function megabytes(bytes) {
+  return bytes === null ? 'sin medir' : `${INTEGER.format(Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/**
+ * La reconstruccion se reporta linea por linea y no en la tabla de latencias: no es una llamada que se
+ * repita hasta una cuota, es una operacion que lee el historial entero una vez y termina.
+ */
+export function printRebuild({ results, pageSize }) {
+  console.log(`reconstruccion de existencias (StockRebuild.run, paginas de ${pageSize}):`);
+
+  results.forEach((result, index) => {
+    console.log(
+      `  corrida ${index + 1}: ${INTEGER.format(result.movements)} movimientos aplicados, ` +
+        `${INTEGER.format(result.stocks)} existencias escritas, ` +
+        `${INTEGER.format(result.calls)} llamadas a listAfter, ${seconds(result.elapsedMs)} ` +
+        `(${INTEGER.format(result.movements / (result.elapsedMs / 1000))} movimientos/s)`,
+    );
+  });
+
+  const last = results[results.length - 1];
+
+  if (last !== undefined) {
+    const perMillion = last.movements === 0 ? 0 : (last.calls / last.movements) * 1_000_000;
+
+    console.log(
+      `  llamadas a listAfter por millon de movimientos: ${INTEGER.format(Math.round(perMillion))} ` +
+        `(piso de ${INTEGER.format(Math.round(1_000_000 / pageSize))}: una por pagina)`,
+    );
+    console.log(`  memoria: ${megabytes(last.rssBytes)} de RSS del proceso al terminar`);
+  }
+
+  console.log('');
+}
+
+function seconds(elapsedMs) {
+  return elapsedMs < 10_000
+    ? `${(elapsedMs / 1000).toFixed(2)} s`
+    : `${(elapsedMs / 1000).toFixed(1)} s`;
 }

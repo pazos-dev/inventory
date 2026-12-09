@@ -10,12 +10,29 @@ import type { PgSession } from '../pg/index.js';
 import { MOVEMENT_COLUMNS, movementFromRow, type MovementRow } from './movement-row.js';
 
 /**
+ * Un cursor que no existe no puede responder una pagina vacia: el que recorre el historial leeria ese
+ * vacio como el final y se quedaria con media historia, sin ninguna senal de que le falta el resto.
+ * Fallar es la unica respuesta que no pierde historia, y el nombre deja reconocerla.
+ */
+export class UnknownMovementCursorError extends Error {
+  readonly cursor: string;
+
+  constructor(cursor: string) {
+    super(`there is no movement with id ${cursor}: the history cannot continue from it`);
+
+    this.name = 'UnknownMovementCursorError';
+    this.cursor = cursor;
+  }
+}
+
+/**
  * Lector del historial de movimientos.
  *
  * El orden del historial es el de registro y no el de `occurred_at`: la fecha es tiempo del negocio y
  * dos hechos pueden compartirla, asi que reproducir por fecha puede aplicar una salida antes que la
  * entrada que la hizo posible. `recorded_seq` es esa secuencia, y es tambien la clave estable de la
- * paginacion para que `offset` signifique lo mismo en cada viaje.
+ * paginacion: `list` la usa para que `offset` signifique lo mismo en cada viaje y `listAfter` para
+ * cortar el rango, que no recorre lo ya leido.
  */
 export class PgMovementReader implements MovementReader {
   readonly #session: PgSession;
@@ -41,6 +58,46 @@ export class PgMovementReader implements MovementReader {
     );
 
     return rows.map(movementFromRow);
+  }
+
+  /**
+   * Una sola pasada de rango sobre `movement_recorded_seq_key`: el cursor se traduce a su secuencia y
+   * la pagina es lo que sigue, sin recorrer lo anterior.
+   */
+  async listAfter(after: MovementId | null, limit: number): Promise<readonly Movement[]> {
+    if (after === null) {
+      const { rows } = await this.#session.query<MovementRow>(
+        `select ${MOVEMENT_COLUMNS} from movement order by recorded_seq limit $1`,
+        [limit],
+      );
+
+      return rows.map(movementFromRow);
+    }
+
+    const { rows } = await this.#session.query<MovementRow>(
+      `select ${MOVEMENT_COLUMNS} from movement ` +
+        'where recorded_seq > (select recorded_seq from movement where id = $1) ' +
+        'order by recorded_seq limit $2',
+      [after.value, limit],
+    );
+
+    // Una pagina vacia es el final de la historia o un cursor que no existe, y solo el cursor lo
+    // distingue: se paga una lectura por clave primaria la unica vez que la pagina vuelve vacia.
+    if (rows.length === 0) {
+      await this.#requireCursor(after);
+    }
+
+    return rows.map(movementFromRow);
+  }
+
+  async #requireCursor(after: MovementId): Promise<void> {
+    const { rowCount } = await this.#session.query('select 1 from movement where id = $1', [
+      after.value,
+    ]);
+
+    if (rowCount === 0) {
+      throw new UnknownMovementCursorError(after.value);
+    }
   }
 
   async findByReference(reference: string): Promise<readonly Movement[]> {

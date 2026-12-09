@@ -1,7 +1,7 @@
-import { deepEqual, equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok, rejects } from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, Movement } from '@pazos-dev/inventory-core';
+import { ArticleId, Movement, MovementId } from '@pazos-dev/inventory-core';
 import {
   movementReaderContract,
   movementWriterContract,
@@ -87,6 +87,21 @@ movementWriterContract({
     await seedLocation(pool, { id: 'LOC-1', warehouseId: 'WH-1', segments: [], code: 'LOC-1' });
     return new PgMovementWriter(session);
   },
+});
+
+test('movement reader refuses a cursor that does not exist instead of ending the history', async () => {
+  const reader = await createReader();
+
+  // Una pagina vacia se lee como el final: con un cursor que no existe, el que recorre la historia se
+  // quedaria con media historia y sin senal de que le falta el resto.
+  await rejects(
+    () => reader.listAfter(new MovementId('MOV-UNKNOWN'), 10),
+    (error) =>
+      error.name === 'UnknownMovementCursorError' &&
+      error.cursor === 'MOV-UNKNOWN' &&
+      error.message ===
+        'there is no movement with id MOV-UNKNOWN: the history cannot continue from it',
+  );
 });
 
 test('movement reader returns the occurrence instant exactly as it was recorded', async () => {

@@ -62,3 +62,13 @@ export async function applySchema(pool) {
 export function openPool(url, max) {
   return new Pool({ connectionString: url, max, statement_timeout: 120_000 });
 }
+
+/**
+ * Lo que la base ocupa en disco, en bytes. Es parte del costo de la siembra —un millon de movimientos
+ * con sus indices no es gratis— y el numero que dice si el tamano siguiente entra.
+ */
+export async function databaseSize(pool) {
+  const { rows } = await pool.query('select pg_database_size(current_database()) as bytes');
+
+  return Number(rows[0].bytes);
+}

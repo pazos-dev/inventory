@@ -4,12 +4,26 @@
 /** Operaciones que cada modalidad sabe correr, con su peso por defecto de 1. */
 export const OPERATIONS = {
   direct: ['findMany', 'findByPairs', 'findByArticle', 'existsInWarehouse'],
+  engine: ['get', 'levels', 'register', 'rebuild'],
+};
+
+/**
+ * Las que corren cuando no se pasa `--ops`.
+ *
+ * `rebuild` queda afuera del modo `engine`: no es una llamada de peticion y respuesta como las otras
+ * —una sola corrida tarda segundos, no milisegundos— y ademas toma las tablas del historial y su
+ * proyeccion en exclusiva, asi que mezclarla con `register` no mediria ni la reconstruccion ni el
+ * registro, y su latencia arruinaria los percentiles de las demas. Se pide con `--ops=rebuild`.
+ */
+export const DEFAULT_OPERATIONS = {
+  direct: OPERATIONS.direct,
   engine: ['get', 'levels', 'register'],
 };
 
 export const DEFAULTS = {
   mode: 'direct',
   rows: 100_000,
+  movements: 0,
   articles: 2000,
   warehouses: 8,
   keys: 10,
@@ -60,7 +74,12 @@ export function parseArgs(argv) {
       case 'concurrency':
       case 'duration':
       case 'iterations':
-        options[name] = integer(name, value, name === 'duration' || name === 'iterations' ? 0 : 1);
+      case 'movements':
+        options[name] = integer(
+          name,
+          value,
+          name === 'duration' || name === 'iterations' || name === 'movements' ? 0 : 1,
+        );
         break;
       case 'explain':
       case 'reseed':
@@ -87,7 +106,9 @@ export function resolveOptions(options) {
 
   const available = OPERATIONS[options.mode];
   const names =
-    options.ops === null ? available : options.ops.split(',').map((name) => name.trim()).filter(Boolean);
+    options.ops === null
+      ? DEFAULT_OPERATIONS[options.mode]
+      : options.ops.split(',').map((name) => name.trim()).filter(Boolean);
 
   if (names.length === 0) {
     throw new UsageError(`--ops no puede quedar vacio: ${available.join(',')}`);
@@ -101,9 +122,16 @@ export function resolveOptions(options) {
     }
   }
 
+  // Reconstruir sin historial no mide nada: el historial vacio produce cero existencias y la
+  // reconstruccion deja la tabla vacia.
+  if (names.includes('rebuild') && options.movements === 0) {
+    throw new UsageError('--ops=rebuild necesita --movements: no hay historial que reconstruir');
+  }
+
   return {
     mode: options.mode,
     rows: options.rows,
+    movements: options.movements,
     articles: options.articles,
     warehouses: options.warehouses,
     keys: options.keys,
@@ -183,13 +211,14 @@ function boolean(name, value) {
 const HELP_FLAGS = [
   ['--mode=direct|engine', DEFAULTS.mode, 'que se mide: el SQL del adaptador o el motor completo'],
   ['--rows', DEFAULTS.rows, 'existencias sembradas en la base del bench'],
+  ['--movements', DEFAULTS.movements, 'compras sembradas que explican esas existencias'],
   ['--articles', DEFAULTS.articles, 'articulos distintos sobre los que se reparten las filas'],
   ['--warehouses', DEFAULTS.warehouses, 'almacenes distintos sobre los que se reparten las filas'],
   ['--keys', DEFAULTS.keys, 'claves o pares que pide cada llamada del modo direct'],
   ['--concurrency', DEFAULTS.concurrency, 'trabajadores en vuelo; 1 es la linea de base secuencial'],
   ['--duration', DEFAULTS.duration, 'segundos de carga; 0 la desactiva'],
   ['--iterations', DEFAULTS.iterations, 'total de llamadas; 0 la desactiva'],
-  ['--ops', 'todas', 'operaciones a correr, separadas por coma'],
+  ['--ops', 'las del modo', 'operaciones a correr, separadas por coma'],
   ['--weights', '1 por operacion', 'peso relativo de cada operacion, nombre:peso'],
   ['--explain', DEFAULTS.explain, 'imprime EXPLAIN (ANALYZE, BUFFERS) en vez de correr la carga'],
   ['--reseed', DEFAULTS.reseed, 'vuelve a sembrar aunque el conteo de filas coincida'],
@@ -206,9 +235,12 @@ export function help() {
     '',
     `  operaciones de direct: ${OPERATIONS.direct.join(',')}`,
     `  operaciones de engine: ${OPERATIONS.engine.join(',')}`,
+    `  por defecto engine corre: ${DEFAULT_OPERATIONS.engine.join(',')}`,
+    '  rebuild no entra por defecto: tarda segundos y bloquea las tablas, asi que se pide con --ops',
     '',
     'Ejemplos:',
     '  pnpm --filter bench run load -- --mode=direct --rows=200000 --keys=10 --concurrency=10 --duration=10',
     '  pnpm --filter bench run load -- --mode=engine --rows=200000 --concurrency=10 --duration=10 --ops=register,get,levels',
+    '  pnpm --filter bench run load -- --mode=engine --rows=200000 --movements=200000 --ops=rebuild',
   ].join('\n');
 }

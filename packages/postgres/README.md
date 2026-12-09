@@ -213,8 +213,8 @@ chequeo de una clave foránea en un `delete`.
 No hay índices que repitan las columnas iniciales de otro: el único de `stock`
 `(article_id, warehouse_id, lot_id, location_id)` sirve a `findMany`, `findByPairs` y `findByArticle`,
 y el único de `location` `(warehouse_id, code)` sirve a `listByWarehouse` y al chequeo de su clave
-foránea, así que no llevan índice propio. El orden de `MovementReader.list` sale del único de
-`recorded_seq`.
+foránea, así que no llevan índice propio. El orden de `MovementReader.list` y el rango de
+`MovementReader.listAfter` salen del único de `recorded_seq`.
 
 Servirse de ese único no es automático: `findMany` tuvo que ganarse el predicado guía. Con la
 comparación sólo adentro del `exists`, `is not distinct from` no puede ser condición de índice, el
@@ -290,11 +290,23 @@ la excepción que no toca la base: comprueba el corte de `schema/` y el lector q
 | --- | --- | --- |
 | `WarehouseReader` · `WarehouseWriter` | `warehouse` | `insert` responde `idTaken` con la fila guardada, no con la intentada; `delete` responde si borró. |
 | `LocationReader` · `LocationWriter` · `LocationDirectory` | `location` | El almacén de una ubicación no se muda: `update` solo toca segmentos y el código derivado. `existsIn` es falso si el par no coincide. |
-| `MovementReader` · `MovementWriter` | `movement` | `list` en orden de `recorded_seq`; `findByArticle` estable entre páginas; la repetición no pisa el hecho guardado. |
+| `MovementReader` · `MovementWriter` | `movement` | `list` y `listAfter` en orden de `recorded_seq`, el segundo como rango desde el cursor, así que la página no se pasea por el índice; `findByArticle` estable entre páginas; la repetición no pisa el hecho guardado. |
 | `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`; `updateStatus` responde si el id existe, no si cambió. |
 | `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y `exclusive`, y deja el trabajo adentro; una anidada se une a la de afuera. |
+
+**`listAfter` es un rango, no un salto.** La consulta es
+`where recorded_seq > (select recorded_seq from movement where id = $1) order by recorded_seq limit $2`:
+el cursor se traduce por clave primaria a su secuencia y la página es el tramo siguiente del índice,
+así que cuesta lo mismo al principio que al final del historial. Con 200 000 movimientos, la primera
+página de 1000 tarda 0,78 ms y la última —sin filas— 0,22 ms; la misma consulta con `offset 999900`
+sobre un millón tardaba 459 ms. **Un cursor que no existe no devuelve una página vacía**: el subselect
+resuelve a `NULL` y no habría filas, que el que recorre la historia leería como el final y se quedaría
+con media historia sin enterarse, así que el lector comprueba la existencia sólo cuando la página
+vuelve vacía y falla con `UnknownMovementCursorError` —una lectura por clave primaria, una vez, y el
+nombre del error deja reconocerlo—. Con el historial vacío la página también vuelve vacía, pero ahí el
+cursor es `null` y no hay nada que comprobar.
 
 ## Límites conocidos
 

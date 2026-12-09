@@ -7,7 +7,8 @@ Postgres de dos maneras con la misma base y el mismo driver:
   valida identificadores y no pasa por el motor. Es la mitad "base de datos" de la comparación.
 - **`engine`** recorre el camino real: `InventoryDb` de `@pazos-dev/inventory-postgres`, las lecturas
   de existencias por `StockQueries` del core y el registro por `MovementCommands.register`, con su
-  unidad de trabajo y su bloqueo por par.
+  unidad de trabajo y su bloqueo por par. Con `--ops=rebuild` corre además `StockRebuild.run`, la
+  reconstrucción del historial, que se mide aparte porque no es una llamada de petición y respuesta.
 
 La diferencia entre las dos tablas, sobre el mismo Postgres y los mismos datos, es lo que el motor
 cuesta arriba del adaptador. La comparación solo vale si la carga es la misma: por eso las dos
@@ -48,10 +49,28 @@ ubicar"), y cada par artículo + almacén avanza su propia ranura. Resultado: **
 sin lote, un cuarto sin ubicación y una de cada dieciséis sin ninguno de los dos**, que son los casos
 que el lector trata con `is not distinct from`. Las cantidades van de 1 a 500.
 
-La siembra se saltea cuando el conteo de `stock` ya coincide con `--rows` —sembrar 200 000 filas en
-cada corrida haría que nadie corriera el bench dos veces— y `--reseed` la fuerza. Un registro del modo
-`engine` escribe siempre sobre una identidad que ya existe, así que no cambia ese conteo y la siembra
-sigue salteándose entre corridas.
+Con `--movements` el sembrador agrega historial que **explica esas existencias**: son compras
+(`reason = 'purchase'`, sin almacén de origen) cuya cantidad suma exactamente la cantidad de su fila,
+repartidas en una o más compras por identidad. Las dos tablas salen de la misma historia generada, así
+que reconstruir las existencias desde el historial devuelve exactamente lo sembrado y
+`StockRebuild` no aborta con un historial incoherente —eso sería una siembra rota, no una medición—.
+Una compra no puede partir una cantidad en más partes que unidades tiene la fila, así que el reparto
+parejo se completa con las primeras filas que todavía tengan lugar; el resultado es el mismo en cada
+corrida.
+
+Los movimientos se intercalan: la vuelta `n` lleva la compra `n` de cada existencia que todavía tenga
+algo que comprar, de modo que una página de 100 movimientos toca artículos y almacenes distintos y no
+cien compras de la misma fila. El `occurred_at` avanza un minuto por movimiento en el orden en que se
+insertan, así que la fecha crece con `recorded_seq` y el historial se lee como una línea de tiempo
+(aunque lo que manda el orden es `recorded_seq`, como dice el puerto). Las compras sembradas llevan
+`reference = 'BENCH-SEED'`: es un documento opaco como cualquier otro y sirve para contar lo sembrado
+sin confundirlo con los movimientos que dejan las corridas de `register`.
+
+La siembra se saltea cuando los dos conteos ya coinciden —`--rows` existencias y `--movements` compras
+del sembrador— porque sembrar 200 000 filas en cada corrida haría que nadie corriera el bench dos
+veces, y `--reseed` la fuerza. Un registro del modo `engine` escribe siempre sobre una identidad que ya
+existe, así que no cambia el conteo de `stock` ni el de las compras sembradas, y la siembra sigue
+salteándose entre corridas.
 
 ## Flags
 
@@ -61,13 +80,14 @@ Los mismos para las dos modalidades. Valor por defecto entre paréntesis; `--hel
 | --- | --- | --- |
 | `--mode=direct\|engine` | qué se mide: el SQL del adaptador o el motor completo | `direct` |
 | `--rows` | existencias sembradas en la base del bench | `100000` |
+| `--movements` | compras sembradas que explican esas existencias; `rebuild` las necesita | `0` |
 | `--articles` | artículos distintos sobre los que se reparten las filas | `2000` |
 | `--warehouses` | almacenes distintos sobre los que se reparten las filas | `8` |
 | `--keys` | claves o pares que pide cada llamada del modo `direct` | `10` |
 | `--concurrency` | trabajadores en vuelo; `1` es la línea de base secuencial | `1` |
 | `--duration` | segundos de carga; `0` la desactiva | `10` |
 | `--iterations` | total de llamadas; `0` la desactiva | `0` |
-| `--ops` | operaciones a correr, separadas por coma | todas las del modo |
+| `--ops` | operaciones a correr, separadas por coma | las del modo |
 | `--weights` | peso relativo de cada operación, `nombre:peso` | `1` por operación |
 | `--explain` | imprime `EXPLAIN (ANALYZE, BUFFERS)` en vez de correr la carga | `false` |
 | `--reseed` | vuelve a sembrar aunque el conteo de filas coincida | `false` |
@@ -77,7 +97,13 @@ Operaciones por modalidad:
 | Modo | Operaciones |
 | --- | --- |
 | `direct` | `findMany`, `findByPairs`, `findByArticle`, `existsInWarehouse` |
-| `engine` | `get` (una existencia por `StockQueries.get`), `levels` (un par por `StockQueries.levels`), `register` (`MovementCommands.register`) |
+| `engine` | `get` (una existencia por `StockQueries.get`), `levels` (un par por `StockQueries.levels`), `register` (`MovementCommands.register`), `rebuild` (`StockRebuild.run`) |
+
+`rebuild` es la única operación que **no** corre por defecto en `engine`: tarda segundos en vez de
+milisegundos, toma las tablas del historial y su proyección en exclusiva, y su latencia arruinaría los
+percentiles de las demás. Se pide con `--ops=rebuild` —sola, o junto a otras— y se reporta aparte (ver
+[Reconstrucción de existencias](#reconstrucción-de-existencias)). Sin `--movements` no se puede medir:
+reconstruir un historial vacío deja la tabla de existencias vacía, y el bench lo rechaza.
 
 `--keys` solo tiene sentido en `direct`: es el tamaño del arreglo que viaja en cada llamada. En
 `engine` cada llamada es una operación del caso de uso y pide una sola clave o un solo par.
@@ -204,6 +230,101 @@ diez claves, que es otra carga. `levels` es el par completo —`findByPairs` má
 y paga 5,12 ms. `register` es una transacción con dos escrituras, el bloqueo por par y la lectura de
 mínimos y reservas: 10,51 ms de p50 con diez trabajadores, el precio de la atomicidad y del lock.
 
+## Reconstrucción de existencias
+
+```bash
+pnpm --filter bench run load -- --mode=engine --rows=200000 --movements=200000 --ops=rebuild
+```
+
+La operación corre `StockRebuild.run` del core con los puertos reales del adaptador:
+`PgMovementReader` como historial, `PgStockRepository` como proyección y `PgUnitOfWork` como
+transacción, con el `lock table movement, stock in access exclusive mode` que la reconstrucción pide.
+Nada del camino es un doble; lo único que agrega el bench es un envoltorio sobre el lector que cuenta
+las llamadas a `listAfter` (`bench/src/rebuild.mjs`), porque **ese es el número de la decisión**: la
+reconstrucción pagina por keyset con página de 1000 y cada viaje es un rango del índice.
+
+No entra en la tabla de percentiles: no es una llamada de petición y respuesta que se repita hasta una
+cuota, es una operación de mantenimiento que lee el historial entero una vez y termina. Se reporta
+línea por línea, con tres corridas —una en frío y dos de repetición—; si `rebuild` es la única
+operación, `--iterations=N` fija cuántas corridas se hacen (el millón de movimientos se reconstruye en
+minuto y medio por keyset, así que hay tiempo para una corrida de cada tamaño).
+
+Salida real con 200 000 filas y 200 000 compras:
+
+```
+reconstruccion de existencias (StockRebuild.run, paginas de 1000):
+  corrida 1: 200.000 movimientos aplicados, 200.000 existencias escritas, 201 llamadas a listAfter, 16.2 s (12.333 movimientos/s)
+  corrida 2: 200.000 movimientos aplicados, 200.000 existencias escritas, 201 llamadas a listAfter, 15.4 s (12.966 movimientos/s)
+  corrida 3: 200.000 movimientos aplicados, 200.000 existencias escritas, 201 llamadas a listAfter, 15.7 s (12.712 movimientos/s)
+  llamadas a listAfter por millon de movimientos: 1.005 (piso de 1.000: una por pagina)
+  memoria: 341 MB de RSS del proceso al terminar
+```
+
+### Antes y después de la paginación por keyset
+
+Misma máquina y mismo clúster que el resto del documento —8 vCPU, PostgreSQL 18.6 en el descartable con
+`fsync=off`—. Cada identidad tiene una compra, así que los movimientos son tantos como las existencias.
+«Antes» es el mismo bench con la reconstrucción que paginaba con `list({ limit: 100, offset })`;
+«después» es `listAfter` con página de 1000. Entre las dos columnas cambian dos cosas y nada más: la
+lectura del puerto y el tamaño de la página.
+
+| Existencias y movimientos | Llamadas antes | Tiempo antes | RSS antes | Llamadas después | Tiempo después | RSS después |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50 000 | 501 | 6,45 / 6,07 / 6,09 s | 225 MB | 51 | 3,53 / 3,24 / 3,31 s | 222 MB |
+| 200 000 | 2 001 | 48,8 / 48,1 / 48,8 s | 370 MB | 201 | 16,2 / 15,4 / 15,7 s | 341 MB |
+| 1 000 000 | 10 001 | 956,4 s | 739 MB | 1 001 | 86,9 s | 710 MB |
+
+Las tres corridas de 50 000 y de 200 000 son tres repeticiones de la misma medición; las del millón son
+una corrida por columna (`--iterations=1`). La base sembrada mide 28, 89 y 448 MB; después de la
+reconstrucción por keyset del millón la misma base midió 522 MB, porque `replaceAll` borra y reinserta
+un millón de filas y los tuplos muertos quedan hasta que haya `vacuum`. El millón entra en esta máquina,
+pero apenas: la siembra deja el `tmpfs` del clúster en 448 MB y el proceso que reconstruye llega a
+710 MB de RSS.
+
+### Qué dicen los números
+
+- **Los viajes bajan en la razón de la página, exactamente**: 501 → 51, 2 001 → 201 y 10 001 → 1 001,
+  diez veces menos, que es la razón entre 100 y 1000. El viaje de más de cada caso es la última página,
+  que vuelve vacía y es la que corta el bucle.
+- **El tiempo deja de crecer en superlineal**: veinte veces más historial (50 000 → 1 000 000) es 25,9
+  veces más tiempo (3,4 s → 87 s), es decir ~N^1,1; con `offset` era 154 veces (6,2 s → 956 s), ~N^1,7.
+  La mejora crece con el historial porque lo que se elimina es justamente lo que crecía: cada página
+  recorría el índice desde el principio para descartar lo salteado. `EXPLAIN (ANALYZE, BUFFERS)` de la
+  consulta nueva con la página de 1000 sobre 200 000 movimientos, en los dos extremos del historial:
+
+```
+-- cursor en el primer movimiento
+Limit  (cost=8.85..604.04 rows=1000 width=40) (actual time=0.101..0.601 rows=1000.00 loops=1)
+  InitPlan 1
+    ->  Index Scan using movement_pkey on movement movement_1  (actual time=0.047..0.048 rows=1.00)
+          Index Cond: (id = 'MOV-BENCH-SEED-1'::text)
+  ->  Index Scan using movement_recorded_seq_key on movement  (actual time=0.100..0.467 rows=1000.00)
+        Index Cond: (recorded_seq > (InitPlan 1).col1)
+Execution Time: 0.780 ms
+
+-- cursor en el último movimiento
+Limit  (cost=8.85..604.04 rows=1000 width=40) (actual time=0.130..0.131 rows=0.00 loops=1)
+  InitPlan 1
+    ->  Index Scan using movement_pkey on movement movement_1  (actual time=0.075..0.076 rows=1.00)
+          Index Cond: (id = 'MOV-BENCH-SEED-200000'::text)
+  ->  Index Scan using movement_recorded_seq_key on movement  (actual time=0.128..0.128 rows=0.00)
+        Index Cond: (recorded_seq > (InitPlan 1).col1)
+Execution Time: 0.217 ms
+```
+
+  Las dos páginas cuestan lo mismo, y ninguna se parece a los 459,9 ms que tardaba la última página de
+  100 por `offset` sobre un millón de movimientos. La consulta del cursor que no existe cuesta lo mismo
+  que cualquier otra: el subselect no encuentra fila, no devuelve ninguna, y el lector comprueba la
+  existencia sólo en ese caso.
+- **La memoria no es el problema, y el keyset no la cambia**: el RSS va de 739 a 710 MB al millón y de
+  370 a 341 MB a 200 000. Lo que domina es el `Map` con las existencias reconstruidas y la escritura,
+  no la lectura. El costo restante es el disco: la base del millón ocupa 448 MB y llegó a 522 MB después
+  de una reconstrucción.
+- **Los datos quedaron coherentes**: la consulta que compara cada fila de `stock` con la suma de sus
+  movimientos devuelve 0 diferencias después de la corrida por keyset, y ninguna de las corridas abortó
+  con `StockRebuildError.inconsistentHistory` —la reconstrucción entera del millón lo certifica por
+  construcción: aplica el historial completo y corta con el movimiento que no cierra—.
+
 ## Las seis corridas de esta máquina
 
 Máquina: 8 vCPU (Intel i5-1035G1), Node 26.13.0, pnpm 12.19.0, PostgreSQL 18.6 en el clúster
@@ -289,6 +410,11 @@ con diez trabajadores y acá el motor completo sobre un lector falso tarda 0,007
 - **`register` escribe.** Cada corrida inserta movimientos (con ids nuevos por corrida) y suma
   cantidades a existencias que ya existían. El conteo de `stock` no cambia; el de `movement` sí, y la
   tabla crece con cada corrida. Para volver a un estado limpio, `--reseed` o cambiar `--rows`.
+- **`rebuild` también escribe, y más**: reemplaza la tabla de existencias entera adentro de una
+  transacción con las tablas bloqueadas en exclusiva. El conteo no cambia y lo escrito es lo que el
+  historial produce, pero el borrado y la reinserción dejan tuplos muertos: la base del millón pasó de
+  448 MB a 522 MB después de una reconstrucción. Sembrar un millón de existencias y un millón de
+  compras tardó 93,1 s y ocupó 448 MB en el `tmpfs` del clúster descartable.
 - **Los números de `register` son optimistas**: el clúster descartable corre con `fsync=off` y
   `synchronous_commit=off`. Un clúster con durabilidad real va a mostrar p50 y p99 más altos.
 - **Tres puertos son fakes**: el catálogo de artículos (es de otro módulo), los mínimos, las reservas

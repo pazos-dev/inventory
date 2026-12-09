@@ -45,6 +45,15 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   dos modos —SQL directo y a través del motor— con cantidad de filas, operaciones, concurrencia y
   duración configurables, percentiles y `--explain`.
 
+- **S10** — Medir la reconstrucción antes de tocar nada: `StockRebuild` lee el historial con
+  `MovementReader.list({ limit, offset })` y tope 100, así que un millón de movimientos son ~10.000
+  viajes. La mejora posible es paginar por keyset sobre `recorded_seq`, y eso cambia el puerto.
+
+- **S11** — La reconstruccion pagina el historial por `offset` con tope 100: 10.001 viajes y ~950 s por
+  millon de movimientos, con la ultima pagina costando 459 ms porque `offset` recorre el indice. Se
+  agrega `listAfter` al puerto `MovementReader` (aditivo: `list` queda para las consultas) y la
+  reconstruccion pagina por keyset sobre `recorded_seq` con pagina de 1000.
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -68,6 +77,12 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 
 - **T10** — `bench/`: generador de datos, driver de carga con concurrencia, comparación in-process con
   `tinybench` como devDependency y README con los comandos. Cubre S9.
+
+- **T11** — Agregar siembra de movimientos y una operación `rebuild` al bench, medir con tres tamaños y
+  decidir con el número si el keyset en el puerto se justifica. Cubre S10.
+
+- **T12** — `listAfter` en el puerto, en el contrato y en el adaptador; `StockRebuild` pagina por
+  keyset con pagina de 1000; medir antes y despues con el bench. Cubre S11.
 
 | Tarea | Commits que la sostienen |
 | --- | --- |
