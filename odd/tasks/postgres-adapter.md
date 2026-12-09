@@ -59,3 +59,18 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **L6** — Cierre documental: `packages/postgres/README.md` (construcción del adaptador, base,
   contratos, mapa puerto → tabla, límites y ejemplo) y la actualización de `docs/postgres-handoff.md`,
   que queda marcado como cumplido con sus decisiones abiertas resueltas.
+- **L7** — La review nativa del adaptador dejó dos findings abiertos sobre `replaceAll` y la ventana de
+  reconstrucción. Se probaron contra el Postgres real: **no hay pérdida silenciosa de datos**. Si el
+  movimiento concurrente cae en una identidad que ya existía, el `delete` choca con la fila que la
+  foto no vio y Postgres aborta con `40001`; si cae en una identidad nueva, la fila sobrevive. El
+  defecto es que la reconstrucción se cae con un `40001` crudo en vez de esperar. La serialización
+  por proceso de `799a6f7` se revirtió: una cola en la instancia no frena otra conexión y había
+  reescrito el test de concurrencia para afirmar lo contrario. Decisión del humano: cambiar el
+  puerto. `UnitOfWorkRequest` gana `exclusive`, `StockRebuild` lo pide junto al snapshot, y
+  `PgUnitOfWork` traduce `exclusive` a `lock table stock, movement in access exclusive mode` antes de
+  la primera lectura. `snapshot` sin `exclusive` sigue sin bloquear, así que las ventanas de lectura
+  concurrentes siguen sin verse entre sí. La verificación independiente confirmó empíricamente que
+  `LOCK TABLE` no fija el snapshot de `REPEATABLE READ` (lo fija la primera lectura) y encontró tres
+  cosas más: el orden del bloqueo tenía que ser `movement, stock` para no cruzarse con el camino de
+  escritura, una ventana anidada tardía ahora falla con `ExclusiveWindowUnavailableError`, y los dos
+  casos de la carrera se reescribieron sin temporizador, esperando el bloqueo en `pg_stat_activity`.

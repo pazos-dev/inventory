@@ -1,0 +1,13 @@
+/**
+ * El bloqueo de la ventana exclusiva se toma antes de la primera lectura: en `repeatable read` la foto
+ * se fija en el primer statement que lee, asi que una ventana que se pide adentro de una transaccion
+ * que ya leyo llega tarde y no cierra nada. Fingir que se aplico es peor que fallar, porque la
+ * reconstruccion creeria reescribir una proyeccion que nadie puede mover.
+ */
+export class ExclusiveWindowUnavailableError extends Error {
+  constructor() {
+    super('an exclusive unit of work cannot join a transaction that did not open as exclusive');
+
+    this.name = 'ExclusiveWindowUnavailableError';
+  }
+}

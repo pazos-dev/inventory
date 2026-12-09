@@ -108,8 +108,14 @@ CREATE INDEX movement_article ON movement (article_id, recorded_seq);
    `occurredAt`. El adaptador ordena por esa columna, y no hay otra forma de cumplirlo.
 3. **Idempotencia por constraint, nunca por lectura previa**: `insert` de movimiento y de reserva
    usan `INSERT ... ON CONFLICT (id) DO NOTHING` y, si no insertó, leen y devuelven el guardado.
-4. **Aislamiento**: `StockRebuild` pide `UnitOfWork.run(work, { isolation: 'snapshot' })`. El
-   adaptador tiene que traducirlo a `REPEATABLE READ`/`SERIALIZABLE`, o bloquear el historial.
+4. **Aislamiento y exclusión**: `StockRebuild` pide
+   `UnitOfWork.run(work, { isolation: 'snapshot', exclusive: true })`. El adaptador tiene que traducir
+   `snapshot` a `REPEATABLE READ`/`SERIALIZABLE` o bloquear el historial, y `exclusive` a un bloqueo
+   tomado **antes** de la primera lectura. Las dos cosas son distintas: el snapshot fija el instante
+   de la lectura, la exclusión impide que otro commitee mientras se reescribe la proyección. Sin la
+   segunda, el movimiento que entra en el medio queda en `movement` y no en `stock` cuando cae en una
+   identidad que la foto no tenía, y cuando cae en una que sí tenía el `delete` de la reescritura
+   choca con esa fila y Postgres aborta la ventana con `40001`.
 
 ### Las 15 suites de contrato
 

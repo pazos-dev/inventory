@@ -259,8 +259,9 @@ test('the rebuild asks the unit of work for a consistent snapshot of the history
 
   await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
 
-  // Pagina a pagina solo es la historia completa si todas las paginas son el mismo instante.
-  assert.deepEqual(unitOfWork.requests(), [{ isolation: 'snapshot' }]);
+  // Pagina a pagina solo es la historia completa si todas las paginas son el mismo instante, y la
+  // reescritura no se cruza con una escritura concurrente solo si la ventana es exclusiva.
+  assert.deepEqual(unitOfWork.requests(), [{ isolation: 'snapshot', exclusive: true }]);
 });
 
 test('the rebuilt stocks are written inside the unit of work', async () => {

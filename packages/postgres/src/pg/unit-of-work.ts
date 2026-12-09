@@ -3,40 +3,48 @@ import type { UnitOfWork, UnitOfWorkRequest } from '@pazos-dev/inventory-core';
 import type { PgSession } from './session.js';
 
 /**
+ * Las tablas que una reescritura de la proyeccion lee y reemplaza. Se bloquean antes de la primera
+ * lectura: en `repeatable read` la foto se fija en el primer statement que lee, asi que bloquear
+ * despues deja entrar un movimiento que la proyeccion no va a contar.
+ *
+ * `movement` va primero porque es el orden en que el registro toma sus bloqueos —inserta el hecho y
+ * despues toca la existencia—: al reves, un registro en curso se queda esperando la existencia
+ * mientras la ventana espera el historial, y Postgres resuelve el abrazo mortal matando uno de los dos.
+ */
+const EXCLUSIVE_WINDOW = 'lock table movement, stock in access exclusive mode';
+
+/**
  * La transaccion del adaptador: una conexion, un `begin`, y el trabajo adentro.
  *
- * Los trabajos se serializan: una transaccion abierta por vez, como la transaccion del adaptador que
- * el propio nucleo documenta en sus pruebas. Paralelizarlos deja que dos registros lean la misma
- * existencia y uno pise al otro, y que una reconstruccion se cruce con un movimiento que todavia no
- * esta en el historial que leyo. El costo es throughput; la alternativa es una existencia que no se
- * puede explicar.
+ * `exclusive` se traduce en un bloqueo de las tablas del historial y su proyeccion tomado dentro de la
+ * transaccion y antes del trabajo. No alcanza con el snapshot: que la lectura sea de un instante no
+ * impide que otro commitee, y ese movimiento queda en el historial pero no en la proyeccion que se
+ * escribe. Sin el bloqueo, ademas, el `delete` de la reescritura choca con la fila que el otro toco y
+ * Postgres aborta la ventana entera con `40001`.
  *
- * Una llamada anidada no se encola: se une a la transaccion que ya esta abierta, o quedaria esperando
- * detras de si misma.
+ * El bloqueo es de la base, no del proceso: frena a cualquier conexion, que es lo que una ventana
+ * exclusiva tiene que significar.
  */
 export class PgUnitOfWork implements UnitOfWork {
   readonly #session: PgSession;
-  #tail: Promise<unknown> = Promise.resolve();
 
   constructor(session: PgSession) {
     this.#session = session;
   }
 
   run<T>(work: () => Promise<T>, request?: UnitOfWorkRequest): Promise<T> {
-    if (this.#session.isOpen()) {
-      return this.#session.transaction(request?.isolation, work);
-    }
+    const exclusive = request?.exclusive === true;
 
-    const running = this.#tail.then(
-      () => this.#session.transaction(request?.isolation, work),
-      () => this.#session.transaction(request?.isolation, work),
+    return this.#session.transaction(
+      request?.isolation,
+      async () => {
+        if (exclusive) {
+          await this.#session.query(EXCLUSIVE_WINDOW);
+        }
+
+        return work();
+      },
+      exclusive,
     );
-
-    this.#tail = running.then(
-      () => undefined,
-      () => undefined,
-    );
-
-    return running;
   }
 }

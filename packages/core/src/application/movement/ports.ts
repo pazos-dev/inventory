@@ -71,6 +71,12 @@ export interface MovementWriter {
 export interface UnitOfWorkRequest {
   /** La unidad de trabajo necesita ver un solo instante del historial, no una lectura que cambie. */
   readonly isolation?: 'snapshot';
+  /**
+   * La unidad de trabajo reescribe una proyeccion entera del historial y no puede cruzarse con una
+   * escritura concurrente. Un adaptador que sabe tomarlo bloquea los recursos antes de la primera
+   * lectura; uno que no puede rechaza el pedido en vez de cumplirlo a medias.
+   */
+  readonly exclusive?: boolean;
 }
 
 /** Limite de una transaccion, para que un movimiento y las existencias que toca se escriban juntos. */

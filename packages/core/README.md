@@ -398,7 +398,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | `LocationDirectory` | `existsIn(warehouseId, locationId)`. La única pregunta que el registro del movimiento necesita del directorio de ubicaciones: si esa ubicación pertenece a ese almacén. Va **fuera** de la transacción porque la tabla de ubicaciones es de otro módulo, y una ubicación de otro almacén es, para este puerto, una ubicación que no está. |
 | `ReservationReader` | `findById(id)`, `findActiveFor(pairs)` y `findByReference(reference)`. Lectura de reservas: `findActiveFor` devuelve **solo las activas** de esos pares `StockPair`, de cualquier lote, ubicación y referencia, en **una sola** llamada, porque las consumidas, liberadas y vencidas ya no comprometen existencia; `findByReference` devuelve **todas** las reservas de esa referencia, en cualquier estado y sin orden garantizado. |
 | `ReservationWriter` | `insert(reservation)` responde `inserted` o `idTaken` con la reserva guardada, y `updateStatus(id, status)` responde si **había** una reserva con ese id —no si cambió algo—, porque la transición ya la validó el agregado. El registro del movimiento lo usa para consumir la reserva de su referencia adentro de la misma transacción. |
-| `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
+| `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. `request.exclusive = true` pide que además nadie escriba durante el `run`: el adaptador lo cumple bloqueando los recursos antes de la primera lectura, o rechaza el pedido si no puede —cumplirlo a medias deja una proyección reescrita sobre un historial que sigue creciendo—. |
 
 El movimiento inyecta los ocho juntos —historial, existencias, catálogo, mínimos, reservas, escritor
 de reservas, ubicaciones y unidad de trabajo— como `MovementDependencies`; el almacén inyecta una
@@ -595,16 +595,23 @@ produce. Correrla dos veces da el mismo resultado.
 | Paso | Qué hace |
 | --- | --- |
 | 1 | Normaliza `pageSize` con `PaginationRules` —entero entre 1 y 100, por defecto 100—; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
-| 2 | Abre `unitOfWork.run(work, { isolation: 'snapshot' })` y **adentro** pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
+| 2 | Abre `unitOfWork.run(work, { isolation: 'snapshot', exclusive: true })` y **adentro** pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
 | 3 | Aplica cada efecto con `MovementRules.applyTo` sobre la existencia de esa clave —artículo + almacén + lote + ubicación—, arrancando de `Stock.zero` cuando la clave todavía no apareció. Quién suma y quién resta lo sigue diciendo el dominio, no la reconstrucción, y no pregunta por las ubicaciones: el historial ya las lleva. |
 | 4 | En la misma transacción reemplaza todo con `stocks.replaceAll(stocks)` —un solo viaje—: lo que el historial no produce deja de existir, historial vacío incluido. |
 
 **Leer adentro de la transacción no es un detalle.** Si el historial se leyera afuera y se escribiera
 después, un movimiento registrado en el medio quedaría fuera de la reconstrucción y el guardado
 viejo lo pisaría. Por eso la reconstrucción no pide solo atomicidad: abre la unidad de trabajo con
-`{ isolation: 'snapshot' }`. El adaptador debe dar ese aislamiento durante todo el `run` —snapshot de
-lectura (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial—; bajo `READ COMMITTED` las páginas
-se leen en instantes distintos y componen una historia que nunca existió.
+`{ isolation: 'snapshot', exclusive: true }`. El adaptador debe dar ese aislamiento durante todo el
+`run` —snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial—; bajo
+`READ COMMITTED` las páginas se leen en instantes distintos y componen una historia que nunca existió.
+
+**El instante fijo no alcanza, y por eso la ventana es exclusiva.** Que la lectura sea de un solo
+instante no impide que otro commitee mientras se reescribe: ese movimiento queda en el historial y no
+en la proyección que se escribe, y la proyección deja de ser la proyección de ese historial. Con
+`exclusive`, el adaptador bloquea antes de la primera lectura, así que espera a lo que estaba en vuelo
+y deja afuera a lo que venga después. El costo es el que se espera de una operación de mantenimiento:
+mientras dura, nadie escribe.
 
 **Depende del orden del puerto.** `MovementReader.list` promete el **orden de registro**, estable entre
 llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la historia completa, así que el

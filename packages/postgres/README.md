@@ -27,7 +27,8 @@ const unitOfWork = new PgUnitOfWork(session);
 `PgSession` es el canal: envuelve el `pool` de `pg` y expone `query` y `transaction`. `PgUnitOfWork`
 implementa `UnitOfWork` sobre él: `run(work, request?)` abre una transacción, deja el trabajo adentro
 y la cierra; `request.isolation === 'snapshot'` se traduce a `begin isolation level repeatable read`,
-que es la foto fija que necesita la reconstrucción de existencias.
+que es la foto fija que necesita la reconstrucción de existencias, y `request.exclusive === true` toma
+además el bloqueo de la ventana exclusiva (ver [La ventana exclusiva](#la-ventana-exclusiva)).
 
 Cada área tiene sus clases, y todas reciben **la misma sesión**, nunca el `pool`:
 
@@ -55,9 +56,7 @@ si no, consulta con el `pool`.
 
 `transaction` pide un cliente al `pool`, lo pone en el contexto y lo devuelve en el `finally` —aunque
 el `commit` falle, o el pool se queda sin conexiones después de unos cuantos errores—. Cada
-transacción tiene su propio cliente, y la unidad de trabajo las abre **de a una**: el núcleo ya
-asume esa serialización en sus pruebas, y sin ella dos registros leen la misma existencia y uno pisa
-al otro.
+transacción tiene su propio cliente, así que dos corridas concurrentes no se ven entre sí.
 
 **Una transacción anidada se une a la de afuera** en vez de abrir otra: no hay handle que pasar por el
 puerto, así que dos transacciones en la misma pila serían dos bases distintas para el mismo trabajo.
@@ -67,6 +66,41 @@ es, el nivel de aislamiento no se puede subir a mitad de camino: el pedido falla
 `SnapshotUnavailableError` en vez de resolverse en silencio. Lo comprueban `a nested unit of work
 joins the outer transaction` y los dos casos del snapshot anidado en
 `tests/contracts/unit-of-work.test.mjs`.
+
+### La ventana exclusiva
+
+`snapshot` fija el instante de la lectura, y eso la reconstrucción lo necesita: página a página, la
+historia solo se compone si todas las páginas son el mismo instante. Pero fijar el instante no impide
+que otro commitee: el movimiento que entra en el medio queda en `movement` y no en la existencia
+reconstruida, que es la proyección de ese historial. Por eso la reconstrucción pide además
+`exclusive: true`.
+
+Con `exclusive`, la transacción toma `lock table movement, stock in access exclusive mode` **antes**
+de que corra el trabajo. El orden es la mitad del asunto: en `repeatable read` la foto se fija en el
+primer statement que lee, así que un bloqueo tomado después de leer ya no cierra nada. Tomado primero,
+el bloqueo espera a las transacciones en vuelo y la foto se fija después de que terminaron. Es un
+bloqueo de la base y no del proceso: frena a cualquier conexión, que es lo que una ventana exclusiva
+tiene que significar.
+
+`movement` se bloquea antes que `stock` porque es el orden en que el registro toma sus bloqueos
+—inserta el hecho y después toca la existencia—; al revés, un registro en curso se queda esperando la
+existencia mientras la ventana espera el historial, y Postgres resuelve el abrazo mortal matando uno
+de los dos.
+
+Una ventana anidada dentro de una que ya es exclusiva se une a ella: el bloqueo ya está tomado. Una
+que se pide dentro de una transacción abierta que **no** lo es falla con
+`ExclusiveWindowUnavailableError`, porque el bloqueo llegaría después de la primera lectura. Es la
+misma regla que `SnapshotUnavailableError` aplica al aislamiento: lo que no se puede dar se rechaza
+en vez de cumplirse a medias.
+
+Sin el bloqueo, además, el `delete` de `replaceAll` choca con una fila que otro actualizó después de
+la foto y Postgres aborta la ventana con `40001`: la reconstrucción no pierde datos, pero se cae y hay
+que reintentarla a mano. Sobre una identidad que no existía en la foto no hay choque y la fila
+sobrevive, así que ese caso nunca perdió nada.
+
+Un `snapshot` **sin** `exclusive` no bloquea: dos ventanas de lectura concurrentes siguen sin verse
+entre sí. El costo de la exclusión es que una reconstrucción bloquea las escrituras —y las lecturas—
+de esas dos tablas mientras dura.
 
 ## La base
 
@@ -145,7 +179,7 @@ serial es parte del examen, no una preferencia de velocidad.
 | `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`; `updateStatus` responde si el id existe, no si cambió. |
-| `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y deja el trabajo adentro; una anidada se une a la de afuera. |
+| `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y `exclusive`, y deja el trabajo adentro; una anidada se une a la de afuera. |
 
 ## Límites conocidos
 

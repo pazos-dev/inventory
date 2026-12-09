@@ -34,8 +34,9 @@ export class StockRebuild {
    * mismo que aplicar la historia completa. Los efectos se aplican con `MovementRules.applyTo`, asi
    * que quien aumenta y quien disminuye lo sigue diciendo el dominio, no esta reconstruccion. Lee el
    * historial y reemplaza el guardado adentro de la misma transaccion: leer afuera y escribir despues
-   * perderia el movimiento que entra en el medio. El adaptador tiene que dar el aislamiento que eso
-   * exige (snapshot de lectura o bloqueo).
+   * perderia el movimiento que entra en el medio. El adaptador tiene que dar el aislamiento y la
+   * exclusion que eso exige: la ventana se pide `exclusive` y no solo `snapshot` porque el snapshot
+   * solo garantiza que la lectura sea de un instante, no que nadie escriba mientras tanto.
    */
   static async run(
     deps: StockRebuildDependencies,
@@ -46,7 +47,9 @@ export class StockRebuild {
     // Todo adentro de una transaccion: el historial que se lee y la existencia que se escribe tienen
     // que ser el mismo instante. Leer afuera y escribir despues pierde el movimiento que entro en el
     // medio, asi que la unidad de trabajo se abre pidiendo un snapshot: pagina a pagina, la historia
-    // solo se compone si todas las paginas son el mismo instante.
+    // solo se compone si todas las paginas son el mismo instante. Y lo pide en exclusiva, porque el
+    // snapshot no impide que otro commitee: el que entra en el medio queda en el historial y no en la
+    // proyeccion que se escribe.
     return deps.unitOfWork.run<StockRebuildResult>(async () => {
       const rebuilt = new Map<string, Stock>();
       let movements = 0;
@@ -89,6 +92,6 @@ export class StockRebuild {
       await deps.stocks.replaceAll(stocks);
 
       return { movements, stocks };
-    }, { isolation: 'snapshot' });
+    }, { isolation: 'snapshot', exclusive: true });
   }
 }
