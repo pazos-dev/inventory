@@ -4,7 +4,7 @@ import test from 'node:test';
 import type { PageQuery } from '../application/shared/index.js';
 import type { MovementReader } from '../application/movement/index.js';
 import { ArticleId } from '../domain/shared/index.js';
-import { Movement } from '../domain/movement/index.js';
+import { Movement, type MovementId } from '../domain/movement/index.js';
 
 /**
  * `seed` trae exactamente tres movimientos: los casos piden paginas de a dos.
@@ -66,8 +66,39 @@ function ids(movements: readonly Movement[]): readonly string[] {
   return movements.map((movement) => movement.id.value).sort();
 }
 
+/** La secuencia tal como llega, sin ordenar: los casos del cursor comparan posiciones, no conjuntos. */
+function sequenceOf(movements: readonly Movement[]): string {
+  return movements.map((movement) => movement.id.value).join('|');
+}
+
 function page(limit: number, offset: number): PageQuery {
   return { limit, offset };
+}
+
+/**
+ * Recorre la historia con `listAfter` en paginas de `limit`, copiando el ultimo id que recibe como
+ * cursor de la proxima, y corta con la primera pagina incompleta.
+ */
+async function walkAfter(
+  reader: MovementReader,
+  after: MovementId | null,
+  limit: number,
+): Promise<readonly Movement[]> {
+  const collected: Movement[] = [];
+  let cursor = after;
+
+  for (;;) {
+    const current = await reader.listAfter(cursor, limit);
+    collected.push(...current);
+
+    const last = current[current.length - 1];
+
+    if (current.length < limit || last === undefined) {
+      return collected;
+    }
+
+    cursor = last.id;
+  }
 }
 
 export function movementReaderContract({ createReader, seed }: MovementReaderContractFactory): void {
@@ -172,6 +203,50 @@ export function movementReaderContract({ createReader, seed }: MovementReaderCon
     const thirdPage = await reader.list(page(2, 4));
 
     equal([...firstPage, ...secondPage, ...thirdPage].map((m) => m.id.value).join('|'), sequence);
+  });
+
+  test('movement reader starting from a null cursor returns the same pages as the list', async () => {
+    const history = ['MOV-1', 'MOV-2', 'MOV-3', 'MOV-4', 'MOV-5'].map((id, index) =>
+      sampleMovement(id, index + 1),
+    );
+    const reader = await createReader(history);
+
+    const listed = await reader.list(page(history.length, 0));
+    const first = await reader.listAfter(null, 2);
+    const streamed = await walkAfter(reader, null, 2);
+
+    // Misma primera pagina y misma secuencia completa: el cursor no cambia lo que la historia dice.
+    equal(sequenceOf(first), sequenceOf(listed.slice(0, 2)));
+    equal(sequenceOf(streamed), sequenceOf(listed));
+    equal(new Set(streamed.map((movement) => movement.id.value)).size, history.length);
+  });
+
+  test('movement reader pages exactly the movements after the cursor, without repeats or gaps', async () => {
+    const history = ['MOV-1', 'MOV-2', 'MOV-3', 'MOV-4', 'MOV-5'].map((id, index) =>
+      sampleMovement(id, index + 1),
+    );
+    const reader = await createReader(history);
+    const listed = await reader.list(page(history.length, 0));
+    const second = listed[1];
+    ok(second !== undefined);
+
+    // Paginas de uno: el caso mas chico que puede repetir o saltear una posicion.
+    const rest = await walkAfter(reader, second.id, 1);
+
+    equal(sequenceOf(rest), sequenceOf(listed.slice(2)));
+    equal(new Set(rest.map((movement) => movement.id.value)).size, rest.length);
+    equal(rest.length, listed.length - 2);
+  });
+
+  test('movement reader answers an empty page after the last movement', async () => {
+    const reader = await createReader();
+    const listed = await reader.list(page(seed.length, 0));
+    const last = listed[listed.length - 1];
+    ok(last !== undefined);
+
+    const after = await reader.listAfter(last.id, 2);
+
+    equal(after.length, 0);
   });
 
   test('movement reader returns every reason of a reference and nothing of another', async () => {

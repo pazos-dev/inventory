@@ -63,21 +63,36 @@ function movementOf(id, occurredAt, changes = {}) {
   });
 }
 
-/** Historial de solo lectura que respeta el orden del puerto y cuenta cada pagina pedida. */
+/** Historial de solo lectura que respeta el orden del puerto y cuenta cada pagina pedida por cursor. */
 function createHistory(seed, { isTransactionOpen = () => true } = {}) {
   // El historial llega en orden de registro: eso es lo que el puerto promete.
   const ordered = [...seed];
   const reads = [];
   const outside = { count: 0 };
+  const indexOf = (id) => ordered.findIndex((item) => item.id.equals(id));
 
   return {
-    findById: async (id) => ordered.find((item) => item.id.equals(id)) ?? null,
-    list: async (query) => {
+    findById: async (id) => ordered[indexOf(id)] ?? null,
+    list: async (query) => ordered.slice(query.offset, query.offset + query.limit),
+    listAfter: async (after, limit) => {
       if (!isTransactionOpen()) {
         outside.count += 1;
       }
-      reads.push({ limit: query.limit, offset: query.offset });
-      return ordered.slice(query.offset, query.offset + query.limit);
+
+      reads.push({ after: after === null ? null : after.value, limit });
+
+      if (after === null) {
+        return ordered.slice(0, limit);
+      }
+
+      const cursor = indexOf(after);
+
+      // Un cursor que no existe no puede responder una pagina vacia: cortaria la historia.
+      if (cursor === -1) {
+        throw new Error(`there is no movement with id ${after.value}`);
+      }
+
+      return ordered.slice(cursor + 1, cursor + 1 + limit);
     },
     findByReference: async (reference) =>
       ordered.filter((item) => item.reference === reference),
@@ -132,6 +147,8 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
       ),
     existsInWarehouse: async (warehouseId) =>
       [...stored.values()].some((item) => item.warehouseId.equals(warehouseId)),
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: async (batch) => {
       calls.saveMany += 1;
       if (refuseWrite) {
@@ -214,7 +231,8 @@ test('rebuilding an empty history clears the stored stocks and reports zero move
   assert.equal(store.calls.replaceAll, 1);
   assert.equal(unitOfWork.calls().run, 1);
   assert.equal(store.all().length, 0);
-  assert.deepEqual(history.reads(), [{ limit: 100, offset: 0 }]);
+  // Un historial vacio se pide igual, con el cursor nulo y la pagina del flujo: 1000, no 100.
+  assert.deepEqual(history.reads(), [{ after: null, limit: 1000 }]);
 });
 
 test('rebuilding removes a stored stock the history does not produce', async () => {
@@ -259,8 +277,9 @@ test('the rebuild asks the unit of work for a consistent snapshot of the history
 
   await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
 
-  // Pagina a pagina solo es la historia completa si todas las paginas son el mismo instante.
-  assert.deepEqual(unitOfWork.requests(), [{ isolation: 'snapshot' }]);
+  // Pagina a pagina solo es la historia completa si todas las paginas son el mismo instante, y la
+  // reescritura no se cruza con una escritura concurrente solo si la ventana es exclusiva.
+  assert.deepEqual(unitOfWork.requests(), [{ isolation: 'snapshot', exclusive: true }]);
 });
 
 test('the rebuilt stocks are written inside the unit of work', async () => {
@@ -388,9 +407,9 @@ test('rebuilding a history that drives a stock below zero fails with the movemen
 
   // La incoherencia aparece en la tercera pagina, despues de aplicar las dos primeras.
   assert.deepEqual(history.reads(), [
-    { limit: 1, offset: 0 },
-    { limit: 1, offset: 1 },
-    { limit: 1, offset: 2 },
+    { after: null, limit: 1 },
+    { after: 'MOV-1', limit: 1 },
+    { after: 'MOV-2', limit: 1 },
   ]);
   // Ni media reconstruccion ni un reemplazo viejo: el guardado queda intacto.
   assert.deepEqual(store.calls, {
@@ -419,12 +438,56 @@ test('rebuilding the history reads it in pages until a page comes back short', a
   });
 
   assert.equal(result.movements, 5);
+  // Cada pagina arranca despues del ultimo movimiento aplicado: el cursor es ese id, no un salto.
   assert.deepEqual(history.reads(), [
-    { limit: 2, offset: 0 },
-    { limit: 2, offset: 2 },
-    { limit: 2, offset: 4 },
+    { after: null, limit: 2 },
+    { after: 'MOV-2', limit: 2 },
+    { after: 'MOV-4', limit: 2 },
   ]);
   assert.deepEqual(describeStocks(result.stocks), [`${article}|${first}|none|5`]);
+});
+
+test('the rebuild streams the history in pages of a thousand, not in pages of a screen', async () => {
+  // Mil quinientos movimientos: con el techo de los listados serian dieciseis viajes; con la pagina
+  // del flujo son dos, y la segunda vuelve corta y termina la historia.
+  const history = createHistory(
+    Array.from({ length: 1500 }, (_, index) =>
+      movementOf(`MOV-${String(index + 1).padStart(4, '0')}`, new Date('2026-01-01T00:00:00.000Z')),
+    ),
+  );
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+
+  assert.equal(result.movements, 1500);
+  assert.deepEqual(history.reads(), [
+    { after: null, limit: 1000 },
+    { after: 'MOV-1000', limit: 1000 },
+  ]);
+  assert.deepEqual(describeStocks(result.stocks), [`${article}|${first}|none|1500`]);
+});
+
+test('a page size from the caller still overrides the stream default', async () => {
+  const history = createHistory(
+    [1, 2, 3, 4, 5, 6, 7].map((day) =>
+      movementOf(`MOV-${day}`, new Date(`2026-01-0${day}T00:00:00.000Z`)),
+    ),
+  );
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }), {
+    pageSize: 3,
+  });
+
+  // El override explicito manda: la pagina del flujo es el default, no una imposicion.
+  assert.equal(result.movements, 7);
+  assert.deepEqual(history.reads(), [
+    { after: null, limit: 3 },
+    { after: 'MOV-3', limit: 3 },
+    { after: 'MOV-6', limit: 3 },
+  ]);
 });
 
 test('rebuilding with a page size that cannot be a page fails before reading the history', async () => {
@@ -437,7 +500,7 @@ test('rebuilding with a page size that cannot be a page fails before reading the
     (error) =>
       error instanceof PaginationError &&
       error.name === 'InvalidPageLimitError' &&
-      error.message === 'limit must be an integer between 1 and 100',
+      error.message === 'limit must be an integer between 1 and 1000',
   );
 
   assert.deepEqual(history.reads(), []);
@@ -565,6 +628,12 @@ function createLedger() {
     findById: async (id) => movements.get(id.value) ?? null,
     list: async (query) =>
       [...movements.values()].slice(query.offset, query.offset + query.limit),
+    listAfter: async (after, limit) => {
+      const all = [...movements.values()];
+      const from = after === null ? 0 : all.findIndex((item) => item.id.equals(after)) + 1;
+
+      return all.slice(from, from + limit);
+    },
     findByReference: async (reference) =>
       [...movements.values()].filter((item) => item.reference === reference),
     findByArticle: async (articleId, query) =>
@@ -601,6 +670,8 @@ function createLedger() {
       ),
     existsInWarehouse: async (warehouseId) =>
       [...stocks.values()].some((item) => item.warehouseId.equals(warehouseId)),
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: async (batch) => {
       for (const item of batch) {
         stocks.set(stockKey(item), item);

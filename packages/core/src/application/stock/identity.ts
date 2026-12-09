@@ -25,3 +25,14 @@ export function stockIdentity(articleId: ArticleId, parts: StockIdentityParts): 
     parts.locationId?.value ?? null,
   ]);
 }
+
+/**
+ * Clave en memoria del par articulo + almacen: el minimo, la reserva y el bloqueo por par no
+ * distinguen ni lote ni ubicacion.
+ *
+ * Es un JSON y no una concatenacion por la misma razon que la identidad de la existencia: ningun
+ * identificador puede fabricar la clave de otro par partiendo el separador.
+ */
+export function pairIdentity(articleId: ArticleId, warehouseId: WarehouseId): string {
+  return JSON.stringify([articleId.value, warehouseId.value]);
+}

@@ -1,0 +1,14 @@
+{
+  "title": "Esquema Postgres del inventario",
+  "brief": "Diseño de la base del adaptador Postgres de inventory-core: diagrama entidad-relación, las decisiones del esquema y el mapa puerto → tabla, para revisión técnica",
+  "feature": "odd/tasks/postgres-adapter.md",
+  "artboards": [
+    {
+      "file": "01-esquema.html",
+      "title": "Esquema físico y decisiones",
+      "tradeoff": "Denso y completo para revisión técnica; no muestra flujos de caso de uso ni el diagrama en movimiento",
+      "width": 1440,
+      "height": 2400
+    }
+  ]
+}

@@ -45,6 +45,27 @@ export interface MovementReader {
   list(query: PageQuery): Promise<readonly Movement[]>;
 
   /**
+   * La pagina siguiente del historial **despues de ese movimiento**, en el mismo orden de registro que
+   * promete `list`: `null` arranca en el mas viejo.
+   *
+   * Existe al lado de `list` porque no son la misma lectura. `list` pagina por `offset` para una
+   * pantalla —quien pide la pagina 3 no quiere la 1 ni la 2—, y cada viaje recorre el indice desde el
+   * principio para descartar lo salteado, asi que recorrer el historial entero con `list` cuesta mas
+   * por pagina cuanto mas avanza. Esta pagina por keyset sobre la secuencia de registro: el cursor es
+   * el ultimo movimiento que se aplico y cada pagina es un rango del indice, igual de barato al
+   * principio que al final. Es la que usa la reconstruccion, que necesita la historia completa y no
+   * una pantalla.
+   *
+   * Hasta `limit` movimientos. Con un historial que no cambia, paginas consecutivas a partir de
+   * `null` componen la misma secuencia que `list`, sin repetir ni saltear: quien la recorre pasa el
+   * ultimo id que recibio como cursor de la proxima. Una pagina vacia es el final de la historia.
+   *
+   * Un cursor que no existe no puede responder una pagina vacia: eso cortaria el historial en
+   * silencio y quien lee creeria haber llegado al final. El adaptador falla.
+   */
+  listAfter(after: MovementId | null, limit: number): Promise<readonly Movement[]>;
+
+  /**
    * Todos los movimientos que llevan esa referencia, en cualquier motivo y sin orden garantizado.
    *
    * La referencia llega ya recortada y no vacia: el caso de uso la construye antes del puerto, y una
@@ -71,6 +92,12 @@ export interface MovementWriter {
 export interface UnitOfWorkRequest {
   /** La unidad de trabajo necesita ver un solo instante del historial, no una lectura que cambie. */
   readonly isolation?: 'snapshot';
+  /**
+   * La unidad de trabajo reescribe una proyeccion entera del historial y no puede cruzarse con una
+   * escritura concurrente. Un adaptador que sabe tomarlo bloquea los recursos antes de la primera
+   * lectura; uno que no puede rechaza el pedido en vez de cumplirlo a medias.
+   */
+  readonly exclusive?: boolean;
 }
 
 /** Limite de una transaccion, para que un movimiento y las existencias que toca se escriban juntos. */

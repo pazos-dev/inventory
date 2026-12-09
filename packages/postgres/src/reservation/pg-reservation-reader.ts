@@ -1,0 +1,94 @@
+import type {
+  ReservationId,
+  ReservationReader,
+  ReservationStatus,
+  StockPair,
+} from '@pazos-dev/inventory-core';
+import { Reservation } from '@pazos-dev/inventory-core';
+
+import type { PgSession } from '../pg/index.js';
+
+/** Fila de `reservation`: las columnas se nombran una por una y el estado viaja como texto. */
+type ReservationRow = {
+  id: string;
+  article_id: string;
+  warehouse_id: string;
+  lot_id: string | null;
+  location_id: string | null;
+  quantity: number;
+  status: string;
+  reference: string;
+  expires_at: Date | null;
+};
+
+const SELECT_RESERVATION =
+  'select id, article_id, warehouse_id, lot_id, location_id, quantity, status, reference, expires_at from reservation';
+
+/** Rehidrata la reserva con el constructor y el estado guardado, sin validar transiciones. */
+function toReservation(row: ReservationRow): Reservation {
+  return new Reservation(
+    {
+      id: row.id,
+      articleId: row.article_id,
+      warehouseId: row.warehouse_id,
+      lotId: row.lot_id,
+      locationId: row.location_id,
+      quantity: row.quantity,
+      reference: row.reference,
+      expiresAt: row.expires_at,
+    },
+    // El check de `reservation.status` en schema.sql es el mismo vocabulario cerrado del dominio,
+    // asi que la columna no puede traer un estado que la entidad rechace.
+    row.status as ReservationStatus,
+  );
+}
+
+/** Lectura de reservas por id, por par activo y por referencia. */
+export class PgReservationReader implements ReservationReader {
+  readonly #session: PgSession;
+
+  constructor(session: PgSession) {
+    this.#session = session;
+  }
+
+  async findById(id: ReservationId): Promise<Reservation | null> {
+    const { rows } = await this.#session.query<ReservationRow>(
+      `${SELECT_RESERVATION} where id = $1`,
+      [id.value],
+    );
+    const row = rows[0];
+
+    return row === undefined ? null : toReservation(row);
+  }
+
+  async findActiveFor(pairs: readonly StockPair[]): Promise<readonly Reservation[]> {
+    if (pairs.length === 0) {
+      return [];
+    }
+
+    // Los estados finales no comprometen existencia, y el par se cruza por lote, ubicacion y
+    // referencia: sumar lo comprometido es cosa de quien pregunta.
+    const { rows } = await this.#session.query<ReservationRow>(
+      `${SELECT_RESERVATION}
+        where status = 'active'
+          and exists (
+            select 1
+            from unnest($1::text[], $2::text[]) as asked (article_id, warehouse_id)
+            where asked.article_id = reservation.article_id
+              and asked.warehouse_id = reservation.warehouse_id
+          )`,
+      [pairs.map((pair) => pair.articleId.value), pairs.map((pair) => pair.warehouseId.value)],
+    );
+
+    return rows.map(toReservation);
+  }
+
+  async findByReference(reference: string): Promise<readonly Reservation[]> {
+    const { rows } = await this.#session.query<ReservationRow>(
+      `${SELECT_RESERVATION} where reference = $1`,
+      [reference],
+    );
+
+    return rows.map(toReservation);
+  }
+}

@@ -71,6 +71,20 @@ function createMovementReader(seed) {
   return {
     findById: async (id) => movements.get(id.value) ?? null,
     list: async (query) => ordered.slice(query.offset, query.offset + query.limit),
+    // Keyset sobre el orden sembrado: desde el cursor hasta el final, nunca desde el principio.
+    listAfter: async (after, limit) => {
+      if (after === null) {
+        return ordered.slice(0, limit);
+      }
+
+      const cursor = ordered.findIndex((movement) => movement.id.equals(after));
+      // Un cursor que no existe no puede responder una pagina vacia: cortaria la historia.
+      if (cursor === -1) {
+        throw new Error(`there is no movement with id ${after.value}`);
+      }
+
+      return ordered.slice(cursor + 1, cursor + 1 + limit);
+    },
     findByReference: async (reference) =>
       ordered.filter((movement) => movement.reference === reference),
     findByArticle: async (articleId, query) =>
@@ -141,6 +155,8 @@ function createStockRepository(initial = []) {
       ),
     existsInWarehouse: async (warehouseId) =>
       [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: write,
     replaceAll: async (batch) => {
       stocks.clear();

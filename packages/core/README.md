@@ -84,6 +84,13 @@ valores (§Reconstruir la existencia desde el historial). La lectura inversa tam
 `StockReader.findByLocation` devuelve todo lo que una ubicación guarda, de cualquier artículo y
 lote, y es la pregunta que decide si la ubicación se puede borrar (§Ubicaciones físicas).
 
+La clave con la que el core correlaciona esa identidad en memoria la exporta
+`stockIdentity(articleId, parts)`, y la del par artículo + almacén —la de los mínimos, las reservas
+y el bloqueo del registro— `pairIdentity(articleId, warehouseId)`. Las dos devuelven un JSON de los
+valores y no una concatenación, así ningún identificador puede fabricar la clave de otro partiendo
+el separador. Un adaptador que guarde claves en memoria tiene que usar las mismas: dos claves
+distintas para la misma existencia serían dos existencias.
+
 ### Lotes
 
 El lote es **parte de la identidad** de una existencia: una existencia es
@@ -385,10 +392,10 @@ historial que ya existe, así que tampoco la edita a mano.
 | Puerto | Contrato |
 | --- | --- |
 | `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
-| `MovementReader` | `findById(id)`, `list(query)`, `findByReference(reference)` y `findByArticle(articleId, query)`. Estrategia de lectura del historial: `list` devuelve hasta `limit` movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. **El adaptador tiene que persistir una secuencia de registro monótona** —una columna que solo crece al insertar— y ordenar por ella: sin ese dato el orden de registro no se puede reconstruir. `findByReference` devuelve **todos** los movimientos de esa referencia, en cualquier motivo y sin orden garantizado; la referencia llega recortada y no vacía, porque el caso de uso la construye antes del puerto. `findByArticle` devuelve hasta `limit` movimientos del artículo saltando `offset`, en un orden estable entre llamadas para que dos páginas consecutivas compongan la misma secuencia que una sola, y el caso de uso pide `limit + 1` para responder `hasMore`. |
+| `MovementReader` | `findById(id)`, `list(query)`, `listAfter(after, limit)`, `findByReference(reference)` y `findByArticle(articleId, query)`. Estrategia de lectura del historial: `list` y `listAfter` devuelven movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. **El adaptador tiene que persistir una secuencia de registro monótona** —una columna que solo crece al insertar— y ordenar por ella: sin ese dato el orden de registro no se puede reconstruir. Las dos lecturas existen porque no son la misma: `list` pagina por `offset` para una pantalla, y `listAfter` pagina por **keyset** desde un cursor —`null` arranca en el más viejo— para recorrer el historial entero, que es lo que hace la reconstrucción; con `offset` cada viaje recorre el índice desde el principio para descartar lo salteado, y con el cursor la página es un rango, igual de barata al final que al principio. Un cursor que no existe no responde una página vacía —eso cortaría el historial en silencio—: el adaptador falla. `findByReference` devuelve **todos** los movimientos de esa referencia, en cualquier motivo y sin orden garantizado; la referencia llega recortada y no vacía, porque el caso de uso la construye antes del puerto. `findByArticle` devuelve hasta `limit` movimientos del artículo saltando `offset`, en un orden estable entre llamadas para que dos páginas consecutivas compongan la misma secuencia que una sola, y el caso de uso pide `limit + 1` para responder `hasMore`. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)`, `findByPairs(pairs)`, `findByArticle(articleId, filter?)`, `findByLocation(locationId)` y `existsInWarehouse(warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByPairs` lee varias parejas `StockPair = articleId + warehouseId` en **una sola** llamada, de cualquier lote y ubicación, porque un movimiento toca varios pares y no paga un viaje por cada uno, y sin pares responde `[]`; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna, con `StockFilter = { warehouseId?, locationId? }`: cada filtro acota la respuesta y los dos juntos acotan más, sin ninguno es el artículo entero; `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna; `existsInWarehouse` responde si el almacén guarda alguna existencia, sea cual sea el artículo, el lote o la ubicación, porque quien borra el almacén no sabe qué artículos lo ocupan. |
-| `StockRepository` | `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
+| `StockRepository` | `lockByPairs(pairs)`, `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. `lockByPairs` toma el bloqueo de esos pares `StockPair` hasta el final de la transacción, **exista o no** la existencia que hoy los ocupa —el bloqueo de fila no bloquea nada para la identidad que todavía no está—, y es lo que impide que dos registros del mismo par lean la misma base y el segundo pise el efecto del primero; un adaptador que no puede bloquear rechaza el pedido en vez de cumplirlo a medias. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
 | `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
 | `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
@@ -398,7 +405,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | `LocationDirectory` | `existsIn(warehouseId, locationId)`. La única pregunta que el registro del movimiento necesita del directorio de ubicaciones: si esa ubicación pertenece a ese almacén. Va **fuera** de la transacción porque la tabla de ubicaciones es de otro módulo, y una ubicación de otro almacén es, para este puerto, una ubicación que no está. |
 | `ReservationReader` | `findById(id)`, `findActiveFor(pairs)` y `findByReference(reference)`. Lectura de reservas: `findActiveFor` devuelve **solo las activas** de esos pares `StockPair`, de cualquier lote, ubicación y referencia, en **una sola** llamada, porque las consumidas, liberadas y vencidas ya no comprometen existencia; `findByReference` devuelve **todas** las reservas de esa referencia, en cualquier estado y sin orden garantizado. |
 | `ReservationWriter` | `insert(reservation)` responde `inserted` o `idTaken` con la reserva guardada, y `updateStatus(id, status)` responde si **había** una reserva con ese id —no si cambió algo—, porque la transición ya la validó el agregado. El registro del movimiento lo usa para consumir la reserva de su referencia adentro de la misma transacción. |
-| `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. |
+| `UnitOfWork` | `run(work, request?)`. El core pide atomicidad y el adaptador la resuelve con su motor. `request.isolation = 'snapshot'` pide además que toda la unidad de trabajo vea un solo instante del historial: el adaptador lo cumple con snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o con un bloqueo que dure lo mismo que `run`. `request.exclusive = true` pide que además nadie escriba durante el `run`: el adaptador lo cumple bloqueando los recursos antes de la primera lectura, o rechaza el pedido si no puede —cumplirlo a medias deja una proyección reescrita sobre un historial que sigue creciendo—. |
 
 El movimiento inyecta los ocho juntos —historial, existencias, catálogo, mínimos, reservas, escritor
 de reservas, ubicaciones y unidad de trabajo— como `MovementDependencies`; el almacén inyecta una
@@ -409,7 +416,7 @@ estrategia por caso de uso, porque cada operación necesita una sola.
 | 1 | Construye el `Movement` con el DTO, que **no lleva la clase**: sale de los almacenes. Valida también el motivo, la referencia y la coherencia entre motivo y dirección. Un DTO inválido falla como error de dominio sin tocar ningún puerto. |
 | 2 | `articles.describe`, **fuera** de la transacción y **una sola vez**: si el artículo no existe falla con `UnknownMovementArticleError` antes de abrir la unidad de trabajo; si existe, la misma respuesta trae la `lotPolicy` con la que aplica `MovementRules.assertLotPolicy` —`MovementLotRequiredError` si falta un lote, `MovementLotNotAllowedError` si sobra—. Va afuera porque el catálogo es otro proyecto: una caída suya no puede retener el lock del movimiento insertado. |
 | 3 | `locations.existsIn`, también **fuera** de la transacción, **una vez por cada efecto que declara ubicación** y en el orden de `movement.effects`: una ubicación que no está en el almacén de su efecto falla con `MovementLocationNotInWarehouseError` sin abrir la unidad de trabajo. Un movimiento sin ubicaciones no le pregunta nada al directorio. |
-| 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no lee nada más. Si insertó, lee **una sola vez** las existencias de los pares artículo + almacén que el movimiento toca (`stocks.findByPairs`) y **una sola vez** las reservas activas de esos pares (`reservations.findActiveFor`). De esa misma lectura de existencias salen las dos cosas: la existencia de cada identidad de `movement.effects` —almacén + lote + ubicación— y el total físico del par contra el que se mide la disponible, así que no hay un viaje más para el mismo dato. |
+| 4 | Dentro de `unitOfWork.run`: `movements.insert`. Si la identidad ya estaba, devuelve `{ status: 'alreadyRecorded', movement }` con el guardado y no lee nada más. Si insertó, bloquea esos pares (`stocks.lockByPairs`) —el hecho primero y la existencia después, el mismo orden que la ventana exclusiva de la reconstrucción— y recién ahí lee **una sola vez** las existencias de los pares artículo + almacén que el movimiento toca (`stocks.findByPairs`) y **una sola vez** las reservas activas de esos pares (`reservations.findActiveFor`). De esa misma lectura de existencias salen las dos cosas: la existencia de cada identidad de `movement.effects` —almacén + lote + ubicación— y el total físico del par contra el que se mide la disponible, así que no hay un viaje más para el mismo dato. |
 | 5 | Si el movimiento tiene `reference` y hay una reserva **activa** de esa referencia en el par del **efecto de salida**, esa reserva es la que el hecho consume: si su cantidad no cubre la del movimiento, falla con `InsufficientAvailableStockError` y la reserva queda activa. Después, cada efecto de salida —el origen de un traslado es el único— tiene que cumplir `cantidad <= física del par − reservas activas restantes`, donde «restantes» excluye la que el hecho consume porque deja de estar activa en esta misma transacción. Si no se cumple, falla con `InsufficientAvailableStockError`. Una entrada no tiene efecto de salida, así que no comprueba nada. Todo esto ocurre **antes** de escribir: un movimiento rechazado no deja existencia ni estado cambiado. |
 | 6 | Ya aprobada la disponible, escribe el consumo —un solo `reservationWriter.updateStatus(id, 'consumed')`, solo si hay reserva que consumir—, aplica `MovementRules.applyTo` sobre cada efecto —`increase` o `decrease` según su dirección, y una `Stock.zero` con ese lote y esa ubicación para la identidad que todavía no existía— y escribe el lote entero de existencias con **un solo** `saveMany`. |
 | 7 | Después de escribir, y adentro de la misma transacción, pide **una sola vez** los mínimos de los pares artículo + almacén que el movimiento tocó (`minimums.findMany`) y lee **de una vez** las existencias de los pares que tienen mínimo (`stocks.findByPairs`) —los lotes que no cambiaron siguen contando, y un solo par también se lee por ahí—. Los pares cuya suma queda **por debajo** de su mínimo vuelven como `alerts`; los que no tienen mínimo y los que quedan justo en el mínimo no avisan. |
@@ -446,7 +453,7 @@ comando no se toca. Por eso no hay un handler por
 
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
-| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`findByPairs`), 1 (`findActiveFor`), 1 (`updateStatus`) solo si consume una reserva, 1 (`saveMany`) y, cuando algún par tiene mínimo, 1 (`minimums.findMany`), 1 (`findByPairs`) y 1 (`findActiveFor`) más para el aviso | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
+| `MovementCommands.register` | `(deps, dto)` | 1 (`describe`) y 1 `existsIn` por cada efecto con ubicación, ambas fuera de la transacción; adentro, 1 (`insert`), 1 (`lockByPairs`), 1 (`findByPairs`), 1 (`findActiveFor`), 1 (`updateStatus`) solo si consume una reserva, 1 (`saveMany`) y, cuando algún par tiene mínimo, 1 (`minimums.findMany`), 1 (`findByPairs`) y 1 (`findActiveFor`) más para el aviso | `{ status: 'recorded', movement, stocks, alerts }` o `{ status: 'alreadyRecorded', movement }` con el guardado; la repetición no lleva avisos. |
 | `MovementQueries.get` | `(reader, id)` | 1 (`findById`) | El movimiento o `null`. |
 | `MovementQueries.list` | `(reader, query)` | 1 (`list`) | `Page<Movement>` con la sonda de `limit + 1`. |
 | `MovementQueries.byReference` | `(reader, reference)` | 1 (`findByReference`) | Todos los movimientos de esa referencia, en cualquier motivo y sin orden garantizado. La referencia se recorta antes del puerto y un texto en blanco falla como error de dominio. |
@@ -594,23 +601,40 @@ produce. Correrla dos veces da el mismo resultado.
 
 | Paso | Qué hace |
 | --- | --- |
-| 1 | Normaliza `pageSize` con `PaginationRules` —entero entre 1 y 100, por defecto 100—; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
-| 2 | Abre `unitOfWork.run(work, { isolation: 'snapshot' })` y **adentro** pide páginas de `movements.list({ limit, offset })` hasta que una vuelve incompleta. |
+| 1 | Normaliza un `pageSize` explícito con `PaginationRules` —entero entre 1 y 100— y usa **1000 por defecto**; un valor que no puede ser una página falla con `InvalidPageLimitError` antes de leer nada. |
+| 2 | Abre `unitOfWork.run(work, { isolation: 'snapshot', exclusive: true })` y **adentro** pide páginas de `movements.listAfter(cursor, pageSize)` —la primera con `cursor = null` y las siguientes con el id del último movimiento aplicado— hasta que una vuelve incompleta. |
 | 3 | Aplica cada efecto con `MovementRules.applyTo` sobre la existencia de esa clave —artículo + almacén + lote + ubicación—, arrancando de `Stock.zero` cuando la clave todavía no apareció. Quién suma y quién resta lo sigue diciendo el dominio, no la reconstrucción, y no pregunta por las ubicaciones: el historial ya las lleva. |
 | 4 | En la misma transacción reemplaza todo con `stocks.replaceAll(stocks)` —un solo viaje—: lo que el historial no produce deja de existir, historial vacío incluido. |
+
+**La página del flujo no es la de un listado.** El tope de 100 existe para que una pantalla no pida
+la tabla entera; acá el que pagina es la reconstrucción leyendo la historia completa, así que la
+página por defecto es de 1000 y el cursor es el último movimiento aplicado, no un desplazamiento. En
+el bench de esta máquina, un millón de movimientos pasa de **10 001 viajes y ~956 s a 1 001 viajes y
+~87 s**, y el tiempo deja de crecer en superlineal: 200 000 movimientos tardan ~16 s y un millón ~87 s,
+cinco veces más historia por unas cinco veces más tiempo. Quien necesita otra página la pide con
+`{ pageSize }`, que sigue validándose con la regla de los listados. La medición está en el README de
+`bench/`.
 
 **Leer adentro de la transacción no es un detalle.** Si el historial se leyera afuera y se escribiera
 después, un movimiento registrado en el medio quedaría fuera de la reconstrucción y el guardado
 viejo lo pisaría. Por eso la reconstrucción no pide solo atomicidad: abre la unidad de trabajo con
-`{ isolation: 'snapshot' }`. El adaptador debe dar ese aislamiento durante todo el `run` —snapshot de
-lectura (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial—; bajo `READ COMMITTED` las páginas
-se leen en instantes distintos y componen una historia que nunca existió.
+`{ isolation: 'snapshot', exclusive: true }`. El adaptador debe dar ese aislamiento durante todo el
+`run` —snapshot de lectura (`REPEATABLE READ`/`SERIALIZABLE`) o bloqueo del historial—; bajo
+`READ COMMITTED` las páginas se leen en instantes distintos y componen una historia que nunca existió.
 
-**Depende del orden del puerto.** `MovementReader.list` promete el **orden de registro**, estable entre
-llamadas: aplicar las páginas en ese orden es lo mismo que aplicar la historia completa, así que el
-orden es parte del contrato y tiene su caso en la suite del puerto. Ordenar por `occurredAt` no sirve:
-dos hechos pueden compartir la fecha del negocio, y reproducir la salida antes que la entrada que la
-hizo posible declararía corrupto un inventario válido.
+**El instante fijo no alcanza, y por eso la ventana es exclusiva.** Que la lectura sea de un solo
+instante no impide que otro commitee mientras se reescribe: ese movimiento queda en el historial y no
+en la proyección que se escribe, y la proyección deja de ser la proyección de ese historial. Con
+`exclusive`, el adaptador bloquea antes de la primera lectura, así que espera a lo que estaba en vuelo
+y deja afuera a lo que venga después. El costo es el que se espera de una operación de mantenimiento:
+mientras dura, nadie escribe.
+
+**Depende del orden del puerto.** `MovementReader.listAfter` entrega lo que sigue al cursor en el
+mismo **orden de registro** que promete `list`, así que aplicar las páginas una tras otra es lo mismo
+que aplicar la historia completa, y el orden es parte del contrato con sus casos en la suite del
+puerto. Ordenar por `occurredAt` no sirve: dos hechos pueden compartir la fecha del negocio, y
+reproducir la salida antes que la entrada que la hizo posible declararía corrupto un inventario
+válido.
 
 **Ese orden lo guarda el adaptador, no la fecha.** El orden de registro solo existe si el adaptador lo
 persiste: la tabla del historial lleva una **secuencia de registro monótona** —una columna que solo
@@ -726,6 +750,8 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice
   único sobre el id del movimiento y la traducción del conflicto son del adaptador.
 - Actualización perdida entre movimientos distintos sobre la misma existencia: `Stock` no lleva
-  versión, así que dos movimientos concurrentes que tocan el mismo par leen y escriben de memoria.
-  El adaptador necesita bloqueo de fila o aislamiento serializable.
+  versión, así que dos movimientos concurrentes que tocan el mismo par leen y escriben cantidades
+  absolutas. El core pide el bloqueo con `stocks.lockByPairs(pairs)` —adentro de la transacción y
+  después de insertar el hecho—, y quien lo cumple es el adaptador o el pedido se rechaza; sin ese
+  bloqueo el segundo registro pisa el efecto del primero en silencio.
 - Extensión `packages/postgres` (`@pazos-dev/inventory-postgres`).

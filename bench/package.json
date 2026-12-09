@@ -1,0 +1,20 @@
+{
+  "name": "bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Area de pruebas de carga del inventario: SQL directo contra Postgres y el camino completo por el motor",
+  "license": "MIT",
+  "scripts": {
+    "load": "node scripts/load.mjs",
+    "inproc": "node scripts/inproc.mjs"
+  },
+  "dependencies": {
+    "@pazos-dev/inventory-core": "workspace:*",
+    "@pazos-dev/inventory-postgres": "workspace:*",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "tinybench": "6.0.0"
+  }
+}

@@ -100,6 +100,11 @@ function createLedger(initial = []) {
     // El registro no pregunta por el almacen entero: el doble lo ofrece porque el puerto lo exige.
     existsInWarehouse: async (warehouseId) =>
       [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
+    // En memoria no hay otra conexion que frenar, pero el bloqueo es parte del registro y va adentro
+    // de la transaccion como la lectura y la escritura que protege.
+    lockByPairs: async () => {
+      assert.ok(transaction.depth > 0, 'a stock is only locked inside the unit of work');
+    },
     saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
       stockCalls.saveMany += 1;
@@ -1049,7 +1054,7 @@ test('no alert when the available is at or above the minimum', async () => {
   }
 });
 
-test('the reservations are asked once for the register and once for the alert', async () => {
+test('the reservations are asked once per registration, also for the alert', async () => {
   const d = deps(
     [
       new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 }),
@@ -1071,8 +1076,8 @@ test('the reservations are asked once for the register and once for the alert', 
   });
 
   assert.equal(result.status, 'recorded');
-  // Una lectura para comprobar la disponible y otra despues de escribir para medir el minimo.
-  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 2, findByReference: 0 });
+  // Una sola lectura para las dos cosas: la disponible de la salida y el aviso del minimo.
+  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 1, findByReference: 0 });
   assert.deepEqual(
     d.reservations
       .asked()
@@ -1085,6 +1090,32 @@ test('the reservations are asked once for the register and once for the alert', 
     result.alerts.map((alert) => `${alert.warehouseId.value}|${alert.available.value}`),
     ['WH-1|6', 'WH-2|3'],
   );
+});
+
+test('a registration with a minimum and a consumed reservation alerts with the derived available', async () => {
+  const d = deps(
+    [new Stock({ articleId: 'ART-1', warehouseId: 'WH-1', quantity: 10 })],
+    undefined,
+    'none',
+    [minimum('ART-1', 'WH-1', 5)],
+    undefined,
+    [reservationOf('RES-A', 4), reservationOf('RES-B', 3)],
+  );
+
+  // La salida consume RES-A: despues de escribir quedan 6 fisicos y solo RES-B comprometida.
+  const result = await register(d, saleDto({ reference: 'REF-RES-A' }));
+
+  assert.equal(result.status, 'recorded');
+  assert.equal(d.reservations.get('RES-A').status, 'consumed');
+  assert.equal(d.stocks.get('ART-1', 'WH-1').quantity.value, 6);
+  // La consumida deja de contar y las demas siguen: 6 menos 3, el mismo nivel que daba la segunda
+  // lectura, sin pedirla.
+  assert.deepEqual(
+    result.alerts.map((alert) => `${alert.warehouseId.value}|${alert.available.value}`),
+    ['WH-1|3'],
+  );
+  assert.deepEqual(d.reservations.calls(), { findById: 0, findActiveFor: 1, findByReference: 0 });
+  assert.deepEqual(d.reservations.writes(), { insert: 0, updateStatus: 1 });
 });
 
 test('a movement whose pairs have no minimum does not read again for the alert', async () => {

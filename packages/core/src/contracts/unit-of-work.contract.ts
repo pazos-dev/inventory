@@ -61,6 +61,20 @@ export function unitOfWorkContract({
     const received = requests();
     deepEqual(received[received.length - 1], request);
   });
+
+  test('unit of work reaches the adapter with an exclusive window request', async () => {
+    const unitOfWork = await createUnitOfWork();
+
+    // La reconstruccion necesita las dos cosas juntas: el instante fijo de `snapshot` y la garantia
+    // de que nadie escribe mientras reemplaza. Un adaptador que reciba solo la primera tiene que
+    // fallar el contrato, no cumplir la mitad del pedido.
+    const request: UnitOfWorkRequest = { isolation: 'snapshot', exclusive: true };
+
+    await unitOfWork.run(async () => undefined, request);
+
+    const received = requests();
+    deepEqual(received[received.length - 1], request);
+  });
 }
 
 /** El limite de la transaccion no se ve por el puerto: lo unico observable es el valor o el fallo. */

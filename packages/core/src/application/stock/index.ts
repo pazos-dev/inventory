@@ -1,4 +1,6 @@
 export { StockRebuildError } from './errors.js';
+export type { StockIdentityParts } from './identity.js';
+export { pairIdentity, stockIdentity } from './identity.js';
 export type { StockMinimumKeyInput } from './minimums.js';
 export { StockMinimumCommands, StockMinimumQueries } from './minimums.js';
 export type { StockLevels } from './levels.js';

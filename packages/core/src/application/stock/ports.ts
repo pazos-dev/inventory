@@ -102,6 +102,18 @@ export interface StockRepository extends StockReader {
   saveMany(stocks: readonly Stock[]): Promise<void>;
 
   /**
+   * Bloquea esos pares hasta el final de la transaccion, exista o no la existencia que hoy los ocupa.
+   *
+   * Es lo que evita el lost update: entre la lectura por pares y la escritura absoluta que sale de
+   * ella no puede entrar otro registro del mismo par, y una identidad que todavia no existe —otro
+   * lote, otra ubicacion— queda adentro igual, porque el bloqueo es del par y no de la fila. Se pide
+   * adentro de una transaccion: uno que muere con el statement no frena a nadie.
+   *
+   * Un adaptador que no puede bloquear rechaza el pedido en vez de cumplirlo a medias.
+   */
+  lockByPairs(pairs: readonly StockPair[]): Promise<void>;
+
+  /**
    * La existencia guardada queda exactamente como este lote: lo que no esta, no existe.
    *
    * `saveMany` escribe lo que recibe y deja el resto como estaba; `replaceAll` es la unica forma de
