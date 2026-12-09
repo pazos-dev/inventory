@@ -96,3 +96,12 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   correcta en el mecanismo —`register` lee y escribe cantidades absolutas sin bloquear la fila— pero
   el race es previo a `799a6f7`, que lo tapaba dentro de un solo proceso. Decisión del humano: probarlo
   y arreglarlo de raíz, que es T7.
+- **L9** — T7 quedó en `bd2c0da` y su review nativa **aprobó** (linaje `review-9bfe1587e491a651`, tier
+  alto por escalada, agosto 2026 → quemada con `acknowledge-approved`). El verificador independiente
+  confirmó los seis chequeos con pruebas de mutación: neutralizar `lockByPairs` vuelve rojo el caso de
+  la carrera, moverlo después de la lectura también, y sacar el `.sort()` produce `40P01`. Los seis
+  advisories que la review dejó abiertos se cerraron en `31da3c7` (fuga del segundo pool, cuelgue del
+  rendezvous ante un insert rechazado, y el caso de contrato que se eliminó porque llamaba
+  `lockByPairs` fuera de una transacción y no verificaba nada). `review assess` sobre ese último
+  commit: "review due: no (under_budget)".
+
