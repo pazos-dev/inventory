@@ -244,6 +244,11 @@ export class MovementCommands {
       const pairs = affectedPairs(movement);
       const outbound = outboundPair(movement);
 
+      // El hecho primero y la existencia despues: es el orden de la ventana de reconstruccion
+      // (`lock table movement, stock`), y al reves los dos caminos se cruzarian. Con el par bloqueado,
+      // la lectura de abajo y el `saveMany` que sale de ella son un solo paso frente a otro registro.
+      await deps.stocks.lockByPairs(pairs);
+
       // Una sola lectura por par cubre las dos cosas que el registro necesita: la existencia de cada
       // identidad que el efecto toca y el total fisico del par contra el que se mide la disponible.
       // Leerla por identidad con `findMany` seria un viaje mas para el mismo dato.

@@ -100,6 +100,11 @@ function createLedger(initial = []) {
     // El registro no pregunta por el almacen entero: el doble lo ofrece porque el puerto lo exige.
     existsInWarehouse: async (warehouseId) =>
       [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
+    // En memoria no hay otra conexion que frenar, pero el bloqueo es parte del registro y va adentro
+    // de la transaccion como la lectura y la escritura que protege.
+    lockByPairs: async () => {
+      assert.ok(transaction.depth > 0, 'a stock is only locked inside the unit of work');
+    },
     saveMany: async (batch) => {
       assert.ok(transaction.depth > 0, 'a stock is only written inside the unit of work');
       stockCalls.saveMany += 1;

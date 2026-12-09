@@ -76,6 +76,8 @@ function createStore(initial = []) {
 
   const repository = {
     ...reader,
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: async (batch) => {
       calls.saveMany += 1;
       for (const item of batch) {

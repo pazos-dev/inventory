@@ -141,6 +141,8 @@ function createStockRepository(initial = []) {
       ),
     existsInWarehouse: async (warehouseId) =>
       [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: write,
     replaceAll: async (batch) => {
       stocks.clear();

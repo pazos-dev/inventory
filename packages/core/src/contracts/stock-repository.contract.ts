@@ -341,4 +341,23 @@ export function stockRepositoryContract({
     equal(found[0].lotId?.value, lot.value);
     equal(found[0].quantity.value, saved.quantity.value);
   });
+
+  test('stock repository locks a pair whose stock exists and one whose stock does not, and still writes what it receives', async () => {
+    const repository = await createRepository();
+    await seed(repository, [stock(article, first, null, 5)]);
+
+    // El bloqueo tiene que valer tambien para la identidad que todavia no existe: el de fila no
+    // bloquea nada cuando la fila no esta, y dos registros creando la misma identidad nueva se
+    // cruzarian igual. Despues de bloquear, la escritura sigue siendo la que se le dio.
+    await repository.lockByPairs([
+      { articleId: article, warehouseId: first },
+      { articleId: article, warehouseId: second },
+    ]);
+    await repository.saveMany([stock(article, first, null, 9), stock(article, second, lot, 3)]);
+
+    deepEqual(describeArticleStocks(await repository.findByArticle(article)), [
+      `${article.value}|${first.value}|none|none|9`,
+      `${article.value}|${second.value}|${lot.value}|none|3`,
+    ]);
+  });
 }

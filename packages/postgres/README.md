@@ -83,9 +83,11 @@ bloqueo de la base y no del proceso: frena a cualquier conexión, que es lo que 
 tiene que significar.
 
 `movement` se bloquea antes que `stock` porque es el orden en que el registro toma sus bloqueos
-—inserta el hecho y después toca la existencia—; al revés, un registro en curso se queda esperando la
-existencia mientras la ventana espera el historial, y Postgres resuelve el abrazo mortal matando uno
-de los dos.
+—inserta el hecho, después bloquea el par con `lockByPairs` y recién entonces toca la existencia—; al
+revés, un registro en curso se queda esperando la existencia mientras la ventana espera el historial,
+y Postgres resuelve el abrazo mortal matando uno de los dos. El bloqueo por par es un advisory lock:
+la ventana no lo pide, así que los dos no se cruzan —la ventana frena al registro en la tabla, no al
+revés—.
 
 Una ventana anidada dentro de una que ya es exclusiva se une a ella: el bloqueo ya está tomado. Una
 que se pide dentro de una transacción abierta que **no** lo es falla con
@@ -176,7 +178,7 @@ serial es parte del examen, no una preferencia de velocidad.
 | `WarehouseReader` · `WarehouseWriter` | `warehouse` | `insert` responde `idTaken` con la fila guardada, no con la intentada; `delete` responde si borró. |
 | `LocationReader` · `LocationWriter` · `LocationDirectory` | `location` | El almacén de una ubicación no se muda: `update` solo toca segmentos y el código derivado. `existsIn` es falso si el par no coincide. |
 | `MovementReader` · `MovementWriter` | `movement` | `list` en orden de `recorded_seq`; `findByArticle` estable entre páginas; la repetición no pisa el hecho guardado. |
-| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
+| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`; `updateStatus` responde si el id existe, no si cambió. |
 | `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y `exclusive`, y deja el trabajo adentro; una anidada se une a la de afuera. |

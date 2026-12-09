@@ -22,6 +22,13 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **S5** — Nada del esquema sobrevive por sí solo: `schema.sql` es la única fuente de verdad y
   `pnpm check` tiene que poder reconstruir la base sin datos previos ni pasos manuales ocultos.
 
+- **S6** — El registro de un movimiento no puede perder una actualización concurrente: dos registros
+  simultáneos sobre la misma identidad de existencia tienen que sumar las dos cantidades, y el
+  historial y la existencia tienen que decir lo mismo después. Decisión del humano: "Probar el race y
+  arreglarlo de raíz" — primero el test que lo reproduce, después bloquear la fila de stock en la
+  misma transacción del registro, o escribir de forma relativa. Un `saveMany` absoluto sobre una base
+  leída sin bloqueo es el lost update.
+
 ## Tasks
 
 - **T1** — Scaffolding del paquete (`package.json`, `tsconfig`, `schema.sql`, cliente `pg`, `PgUnitOfWork`, helper de test que aplica el esquema y trunca). Cubre S1, S3, S5. Commit propio.
@@ -31,6 +38,12 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 - **T5** — `design/postgres-schema/` con el diagrama ER, decisiones y mapa puerto → tabla, abierto en el canvas. Cubre S4. Commit propio.
 - **T6** — Verificación completa: 14 suites contra la base real, `pnpm check` de todo el monorepo, README del paquete y `docs/postgres-handoff.md` actualizado. Cubre S1-S5.
 
+- **T7** — Sacar el lost update del registro de movimientos: `lockByPairs` en el puerto
+  `StockRepository`, llamada desde `MovementCommands.register` antes de `findByPairs`, y su
+  implementación sobre un bloqueo que valga también para la identidad que todavía no existe. Test RED
+  primero. Cubre S6.
+
+
 | Tarea | Commits que la sostienen |
 | --- | --- |
 | T1 | `a33554a` — scaffolding, `schema.sql`, `PgSession`/`PgUnitOfWork` y el helper de pruebas |
@@ -38,6 +51,7 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
 | T3 | `8dcc2e5` — movimientos con `recorded_seq` e inserción idempotente por id |
 | T4 | `cb1245c` — existencias y mínimos; `d03e8f5` — reservas y el runner serial |
 | T5, T6 | quedan en los commits de cierre de la rama |
+| T7 | el commit de bloqueo por par y el de sus pruebas de concurrencia, al final de la rama |
 
 ## Log
 
@@ -74,3 +88,11 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   cosas más: el orden del bloqueo tenía que ser `movement, stock` para no cruzarse con el camino de
   escritura, una ventana anidada tardía ahora falla con `ExclusiveWindowUnavailableError`, y los dos
   casos de la carrera se reescribieron sin temporizador, esperando el bloqueo en `pg_stat_activity`.
+- **L8** — La review nativa de `b049625` (linaje `review-712ba6425e8525b2`) no aprobó: los tres lentes
+  marcaron que el revert de `799a6f7` sacó la cola `#tail` y que dos registros concurrentes pueden
+  pisarse la existencia (R1-001 y R4-001 corroborados por el refuter, R3-001 con causalidad
+  desconocida, que es lo que escaló y dejó el stop terminal `native_stop_required`), más R4-002: las
+  ventanas exclusivas piden cliente del pool antes de esperar el lock. La causalidad que declaran es
+  correcta en el mecanismo —`register` lee y escribe cantidades absolutas sin bloquear la fila— pero
+  el race es previo a `799a6f7`, que lo tapaba dentro de un solo proceso. Decisión del humano: probarlo
+  y arreglarlo de raíz, que es T7.

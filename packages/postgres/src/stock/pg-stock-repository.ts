@@ -1,4 +1,4 @@
-import type { Stock, StockRepository } from '@pazos-dev/inventory-core';
+import type { Stock, StockPair, StockRepository } from '@pazos-dev/inventory-core';
 
 import { PgStockReader } from './pg-stock-reader.js';
 
@@ -47,6 +47,14 @@ function identityOf(stock: Stock): string {
   ]);
 }
 
+/**
+ * El par en un texto que no se puede confundir con otro: `JSON` escapa el separador, asi que
+ * `[a|b, c]` y `[a, b|c]` no caen en la misma clave.
+ */
+function pairIdentityOf(pair: StockPair): string {
+  return JSON.stringify([pair.articleId.value, pair.warehouseId.value]);
+}
+
 function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
   const byIdentity = new Map<string, Stock>();
 
@@ -59,6 +67,22 @@ function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
 
 /** La existencia es la proyeccion del historial: se escribe en lote y la reconstruccion la reemplaza. */
 export class PgStockRepository extends PgStockReader implements StockRepository {
+  /**
+   * `pg_advisory_xact_lock` y no `select ... for update`: el bloqueo de fila no bloquea nada cuando la
+   * fila todavia no existe, y dos registros creando la misma identidad nueva se cruzarian igual. La
+   * clave es un hash estable del par —el mismo texto da el mismo entero en cualquier conexion de la
+   * misma version del servidor— y una colision bloquea de mas, nunca de menos.
+   *
+   * Un statement por clave y en orden: el orden es lo que impide que dos registros que tocan los
+   * mismos pares en distinto orden se esperen en circulo, y una lista de seleccion no promete en que
+   * orden evalua sus expresiones. Los pares de un movimiento son uno, o dos en un traslado.
+   */
+  async lockByPairs(pairs: readonly StockPair[]): Promise<void> {
+    for (const key of [...new Set(pairs.map(pairIdentityOf))].sort()) {
+      await this.session.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
+    }
+  }
+
   async saveMany(stocks: readonly Stock[]): Promise<void> {
     // Un lote puede traer la misma identidad dos veces y un solo `insert ... on conflict` no puede
     // tocar la misma fila dos veces (Postgres responde 21000): se escribe una vez, con la ultima

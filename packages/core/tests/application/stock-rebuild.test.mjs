@@ -132,6 +132,8 @@ function createStore({ refuseWrite = false, isTransactionOpen = () => true } = {
       ),
     existsInWarehouse: async (warehouseId) =>
       [...stored.values()].some((item) => item.warehouseId.equals(warehouseId)),
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: async (batch) => {
       calls.saveMany += 1;
       if (refuseWrite) {
@@ -602,6 +604,8 @@ function createLedger() {
       ),
     existsInWarehouse: async (warehouseId) =>
       [...stocks.values()].some((item) => item.warehouseId.equals(warehouseId)),
+    // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
+    lockByPairs: async () => {},
     saveMany: async (batch) => {
       for (const item of batch) {
         stocks.set(stockKey(item), item);
