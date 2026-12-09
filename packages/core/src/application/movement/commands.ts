@@ -164,6 +164,10 @@ async function minimumAlerts(
   const pairs = asking.map(({ articleId, warehouseId }) => ({ articleId, warehouseId }));
   // Lee lo que `saveMany` acaba de escribir, no la lectura de antes repetida.
   const physical = pairTotals(await deps.stocks.findByPairs(pairs));
+  // Las reservas son las que se leyeron antes de escribir menos la que el hecho consume: una reserva
+  // que otra transaccion commitee en el medio no entra en este aviso. El aviso es informativo y la
+  // ventana es la misma que tenia la segunda lectura que esto reemplaza, asi que se prefiere el viaje
+  // menos a una foto que igual no puede ser exacta bajo el aislamiento por defecto.
   const reserved = pairTotals(
     active.filter((reservation) => consumed === null || !reservation.equals(consumed)),
   );
