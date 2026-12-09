@@ -112,4 +112,9 @@ diseño de la base. Handoff de partida: `docs/postgres-handoff.md`.
   rendezvous ante un insert rechazado, y el caso de contrato que se eliminó porque llamaba
   `lockByPairs` fuera de una transacción y no verificaba nada). `review assess` sobre ese último
   commit: "review due: no (under_budget)".
+- **L10** — Decisión del humano: "separa en clases con metodos estaticos mas limpio y una para el
+  llamado general de la inventoryDB". Se acotó a la fachada —los puertos del motor no reciben handle
+  de conexión, así que pasar los repositorios a estáticos obliga a una sesión global y rompe los
+  tests que miran dos conexiones—. `InventoryDb` (`connect`/`fromPool`/`fromSession`, `close`,
+  `movementDependencies(articles)`) es el llamado general; los repositorios conservan la sesión.
 

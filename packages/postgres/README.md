@@ -16,13 +16,25 @@ las identidades y los errores son del motor; acá solo se guardan y se vuelven a
 ## Cómo se arma
 
 ```ts
-import { Pool } from 'pg';
-import { PgSession, PgUnitOfWork } from '@pazos-dev/inventory-postgres';
+import { InventoryDb } from '@pazos-dev/inventory-postgres';
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const session = new PgSession(pool);
-const unitOfWork = new PgUnitOfWork(session);
+const db = InventoryDb.connect({ connectionString: process.env.DATABASE_URL });
+
+const warehouses = await db.warehouses.reader.list({ limit: 50, offset: 0 });
+const deps = db.movementDependencies(articles); // los ocho puertos del registro, con el catálogo
+
+await db.close(); // cierra el pool que abrió esta instancia
 ```
+
+`InventoryDb` es el llamado general: arma la sesión una vez y de ahí salen todos los puertos, por
+grupo y con el nombre de la tabla —`warehouses`, `locations`, `movements`, `stocks`, `minimums`,
+`reservations` y `unitOfWork`—. Son once clases que comparten la misma base, y una que se quede con
+otra es un error que no se ve hasta que los datos no cuadran; por eso la fachada es el camino normal
+y no una comodidad.
+
+Se arma de tres formas: `connect(config)` abre su propio pool y `close()` lo cierra; `fromPool(pool)`
+y `fromSession(session)` usan uno que ya es de quien llama y `close()` no lo toca. La última es la que
+usan las pruebas que necesitan dos conexiones a la vez para mirar una carrera.
 
 `PgSession` es el canal: envuelve el `pool` de `pg` y expone `query` y `transaction`. `PgUnitOfWork`
 implementa `UnitOfWork` sobre él: `run(work, request?)` abre una transacción, deja el trabajo adentro
@@ -201,7 +213,7 @@ o la que diga `DATABASE_URL`.
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
 motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
-recién aplicado en cada caso. Son **14 suites y 107 pruebas**, más las 8 del lector del esquema:
+recién aplicado en cada caso. Son **14 suites y 107 pruebas**, más las 8 del lector del esquema y las 4 de la fachada:
 
 | Área | Suites | Archivo |
 | --- | --- | --- |

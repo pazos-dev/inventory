@@ -1,3 +1,4 @@
+export * from './inventory-db.js';
 export * from './location/index.js';
 export * from './movement/index.js';
 export * from './pg/index.js';
