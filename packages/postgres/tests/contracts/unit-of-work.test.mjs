@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
+import { CompanyId } from '@pazos-dev/inventory-core';
 import { unitOfWorkContract } from '@pazos-dev/inventory-core/contracts';
 
 import {
@@ -12,8 +13,13 @@ import {
 import { createPool, resetDatabase } from '../support/database.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('unit-of-work-contract');
+const session = new PgSession(pool, COMPANY);
 const unitOfWork = new PgUnitOfWork(session);
+// La ventana que bloquea las tablas del historial y su proyeccion es la de sistema: la de una empresa
+// coordina con un bloqueo de asesoramiento de esa empresa.
+const systemSession = new PgSession(pool, null);
+const systemUnitOfWork = new PgUnitOfWork(systemSession);
 const received = [];
 
 after(async () => {
@@ -52,7 +58,9 @@ test('a unit of work that fails leaves nothing written', async () => {
 
   await assert.rejects(
     unitOfWork.run(async () => {
-      await session.query("insert into warehouse (id, name) values ('w1', 'Central')");
+      await session.query(
+        `insert into warehouse (company_id, id, name) values ('${COMPANY.value}', 'w1', 'Central')`,
+      );
       throw new Error('the work failed');
     }),
     /the work failed/,
@@ -67,10 +75,14 @@ test('a nested unit of work joins the outer transaction', async () => {
 
   await assert.rejects(
     unitOfWork.run(async () => {
-      await session.query("insert into warehouse (id, name) values ('w1', 'Central')");
+      await session.query(
+        `insert into warehouse (company_id, id, name) values ('${COMPANY.value}', 'w1', 'Central')`,
+      );
 
       await unitOfWork.run(async () => {
-        await session.query("insert into warehouse (id, name) values ('w2', 'Norte')");
+        await session.query(
+          `insert into warehouse (company_id, id, name) values ('${COMPANY.value}', 'w2', 'Norte')`,
+        );
       });
 
       throw new Error('the outer work failed');
@@ -102,7 +114,9 @@ test('concurrent snapshot unit of works run on their own snapshot', async () => 
   const [first, second] = await Promise.all([
     unitOfWork.run(
       async () => {
-        await session.query("insert into warehouse (id, name) values ('a', 'Alfa')");
+        await session.query(
+          `insert into warehouse (company_id, id, name) values ('${COMPANY.value}', 'a', 'Alfa')`,
+        );
         await readBySecond;
         await secondDone;
         const { rows } = await session.query('select id from warehouse order by id');
@@ -112,7 +126,9 @@ test('concurrent snapshot unit of works run on their own snapshot', async () => 
     ),
     unitOfWork.run(
       async () => {
-        await session.query("insert into warehouse (id, name) values ('b', 'Beta')");
+        await session.query(
+          `insert into warehouse (company_id, id, name) values ('${COMPANY.value}', 'b', 'Beta')`,
+        );
         const { rows } = await session.query('select id from warehouse order by id');
         secondRead();
         secondFinished();
@@ -158,10 +174,20 @@ test('a nested snapshot unit of work inherits the snapshot of the outer one', as
 });
 
 // Cuantos bloqueos exclusivos tiene abiertos esta conexion sobre las dos tablas de la reconstruccion.
-async function heldExclusiveLocks() {
-  const { rows } = await session.query(
+async function heldExclusiveLocks(open = session) {
+  const { rows } = await open.query(
     "select count(*)::int as count from pg_locks where mode = 'AccessExclusiveLock'" +
       " and relation in ('stock'::regclass, 'movement'::regclass) and pid = pg_backend_pid()",
+  );
+
+  return rows[0].count;
+}
+
+// El bloqueo de asesoramiento de la ventana de una empresa, en la conexion que lo tiene abierto.
+async function heldAdvisoryWindows(open = session) {
+  const { rows } = await open.query(
+    "select count(*)::int as count from pg_locks where locktype = 'advisory'" +
+      " and mode = 'ExclusiveLock' and pid = pg_backend_pid()",
   );
 
   return rows[0].count;
@@ -181,13 +207,39 @@ test('an exclusive window locks the history and its projection before the work r
   await resetDatabase(pool);
 
   // El bloqueo se toma antes del trabajo y no al escribir: es lo que hace que la foto se fije despues
-  // de que terminaron las transacciones que estaban en vuelo.
-  const locks = await unitOfWork.run(heldExclusiveLocks, {
+  // de que terminaron las transacciones que estaban en vuelo. Es la ventana de sistema, la unica que
+  // puede frenar a todas las empresas porque reescribe todas.
+  const locks = await systemUnitOfWork.run(() => heldExclusiveLocks(systemSession), {
     isolation: 'snapshot',
     exclusive: true,
   });
 
   assert.equal(locks, 2);
+});
+
+test('an exclusive window of a company takes its own lock and leaves the tables alone', async () => {
+  await resetDatabase(pool);
+
+  // La ventana de una empresa es un bloqueo de asesoramiento: las tablas quedan libres para las demas
+  // empresas, que no tienen nada que ver con esta reconstruccion.
+  const [tables, advisory] = await unitOfWork.run(
+    async () => [await heldExclusiveLocks(), await heldAdvisoryWindows()],
+    { isolation: 'snapshot', exclusive: true },
+  );
+
+  assert.equal(tables, 0);
+  assert.equal(advisory, 1);
+});
+
+// El bloqueo de sesion de la ventana no lo suelta el `commit`: si quedara tomado, la conexion volveria
+// al pool con la ventana de esa empresa y su proxima reconstruccion se esperaria a si misma.
+test('an exclusive window of a company releases its lock when it ends', async () => {
+  await resetDatabase(pool);
+
+  await unitOfWork.run(async () => undefined, { isolation: 'snapshot', exclusive: true });
+  const advisory = await heldAdvisoryWindows();
+
+  assert.equal(advisory, 0);
 });
 
 test('a nested exclusive window refuses a transaction that did not open as one', async () => {
@@ -210,8 +262,12 @@ test('a nested exclusive window refuses a transaction that did not open as one',
 test('a nested exclusive window joins the window of the outer one', async () => {
   await resetDatabase(pool);
 
-  const locks = await unitOfWork.run(
-    async () => unitOfWork.run(heldExclusiveLocks, { isolation: 'snapshot', exclusive: true }),
+  const locks = await systemUnitOfWork.run(
+    async () =>
+      systemUnitOfWork.run(() => heldExclusiveLocks(systemSession), {
+        isolation: 'snapshot',
+        exclusive: true,
+      }),
     { isolation: 'snapshot', exclusive: true },
   );
 

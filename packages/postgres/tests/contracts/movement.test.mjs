@@ -1,7 +1,7 @@
 import { deepEqual, equal, ok, rejects } from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, ApplicationError, Movement, MovementId } from '@pazos-dev/inventory-core';
+import { ArticleId, ApplicationError, CompanyId, Movement, MovementId } from '@pazos-dev/inventory-core';
 import {
   movementReaderContract,
   movementWriterContract,
@@ -19,7 +19,8 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('movement-contract');
+const session = new PgSession(pool, COMPANY);
 
 after(async () => {
   await pool.end();
@@ -49,10 +50,10 @@ const seed = [inbound('MOV-1'), inbound('MOV-2'), inbound('MOV-3')];
 async function seedParents(movements) {
   for (const movement of movements) {
     for (const effect of movement.effects) {
-      await seedWarehouse(pool, effect.warehouseId.value);
+      await seedWarehouse(pool, COMPANY, effect.warehouseId.value);
 
       if (effect.locationId !== null) {
-        await seedLocation(pool, {
+        await seedLocation(pool, COMPANY, {
           id: effect.locationId.value,
           warehouseId: effect.warehouseId.value,
           segments: [],
@@ -89,8 +90,13 @@ movementReaderContract({ createReader, seed });
 movementWriterContract({
   createWriter: async () => {
     await resetDatabase(pool);
-    await seedWarehouse(pool, 'WH-1');
-    await seedLocation(pool, { id: 'LOC-1', warehouseId: 'WH-1', segments: [], code: 'LOC-1' });
+    await seedWarehouse(pool, COMPANY, 'WH-1');
+    await seedLocation(pool, COMPANY, {
+      id: 'LOC-1',
+      warehouseId: 'WH-1',
+      segments: [],
+      code: 'LOC-1',
+    });
     return new PgMovementWriter(session);
   },
 });
@@ -167,8 +173,13 @@ test('movement reader returns the lot of each effect of a stored movement', asyn
 
 test('movement writer never overwrites a recorded movement with the same id', async () => {
   await resetDatabase(pool);
-  await seedWarehouse(pool, 'WH-1');
-  await seedLocation(pool, { id: 'LOC-1', warehouseId: 'WH-1', segments: [], code: 'LOC-1' });
+  await seedWarehouse(pool, COMPANY, 'WH-1');
+  await seedLocation(pool, COMPANY, {
+    id: 'LOC-1',
+    warehouseId: 'WH-1',
+    segments: [],
+    code: 'LOC-1',
+  });
   const writer = new PgMovementWriter(session);
   const recorded = inbound('MOV-KEPT');
   await writer.insert(recorded);
@@ -200,6 +211,12 @@ function invisibleRowSession() {
 
   return {
     calls,
+    // La escritura sin empresa no existe: la sesion falsa responde una para no probar dos cosas a la vez.
+    requireCompany: () => COMPANY,
+    // La transaccion y la ventana compartida son del canal: este caso examina el ciclo de reintentos, y
+    // la sesion falsa las responde sin abrir nada ni bloquear a nadie.
+    transaction: async (_isolation, work) => work(),
+    lockCompanyWindow: async () => undefined,
     query: async (sql) => {
       if (sql.includes('insert into movement')) {
         calls.insert += 1;

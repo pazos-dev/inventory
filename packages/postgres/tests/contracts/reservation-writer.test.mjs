@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { Reservation } from '@pazos-dev/inventory-core';
+import { CompanyId, Reservation } from '@pazos-dev/inventory-core';
 import { reservationWriterContract } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession } from '../../dist/index.js';
@@ -10,7 +10,8 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('reservation-writer-contract');
+const session = new PgSession(pool, COMPANY);
 
 after(async () => {
   await pool.end();
@@ -20,7 +21,7 @@ after(async () => {
 // clave foranea de `reservation` exige.
 async function createHarness() {
   await resetDatabase(pool);
-  await seedWarehouse(pool, 'WH-1', 'Central');
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
 
   return {
     writer: new PgReservationWriter(session),
@@ -45,7 +46,7 @@ function reservation(reference) {
 
 test('two concurrent inserts of the same id leave exactly one stored reservation', async () => {
   await resetDatabase(pool);
-  await seedWarehouse(pool, 'WH-1', 'Central');
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
   const writer = new PgReservationWriter(session);
   const reader = new PgReservationReader(session);
 

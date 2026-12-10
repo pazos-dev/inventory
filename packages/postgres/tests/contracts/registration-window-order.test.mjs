@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, MovementCommands, StockRebuild, WarehouseId } from '@pazos-dev/inventory-core';
+import {
+  ArticleId,
+  CompanyId,
+  MovementCommands,
+  StockRebuild,
+  WarehouseId,
+} from '@pazos-dev/inventory-core';
 
 import {
   PgMovementReader,
@@ -14,6 +20,7 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
+const COMPANY = new CompanyId('registration-window-contract');
 
 after(async () => {
   await pool.end();
@@ -76,8 +83,8 @@ function gate() {
 
 async function seed() {
   await resetDatabase(pool);
-  await seedWarehouse(pool, 'WH-1', 'Central');
-  await seedLocation(pool, {
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
+  await seedLocation(pool, COMPANY, {
     id: 'LOC-1',
     warehouseId: 'WH-1',
     segments: ['A', '1'],
@@ -95,7 +102,7 @@ function rebuild(session, unitOfWork = new PgUnitOfWork(session)) {
 
 test('a rebuild that starts while a registration holds its pair waits for it and reads its movement', async () => {
   await seed();
-  const session = new PgSession(pool);
+  const session = new PgSession(pool, COMPANY);
   const stocks = new PgStockRepository(session);
   const paused = gate();
   // El bloqueo es del adaptador real: lo unico que se agrega es la pausa con el par ya tomado.
@@ -116,7 +123,7 @@ test('a rebuild that starts while a registration holds its pair waits for it and
   await paused.reached;
 
   let windowDone = false;
-  const rebuildRun = rebuild(new PgSession(pool)).then((result) => {
+  const rebuildRun = rebuild(new PgSession(pool, COMPANY)).then((result) => {
     windowDone = true;
     return result;
   });
@@ -144,9 +151,9 @@ test('a rebuild that starts while a registration holds its pair waits for it and
 
 test('a registration that starts inside a rebuild window waits for it and the sum survives', async () => {
   await seed();
-  const session = new PgSession(pool);
+  const session = new PgSession(pool, COMPANY);
   const stocks = new PgStockRepository(session);
-  const windowSession = new PgSession(pool);
+  const windowSession = new PgSession(pool, COMPANY);
   const paused = gate();
   const pausing = {
     run: (work, request) =>

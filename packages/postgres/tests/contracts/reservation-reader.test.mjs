@@ -1,5 +1,6 @@
 import { after } from 'node:test';
 
+import { CompanyId } from '@pazos-dev/inventory-core';
 import { reservationReaderContract } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession } from '../../dist/index.js';
@@ -8,7 +9,8 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('reservation-reader-contract');
+const session = new PgSession(pool, COMPANY);
 const writer = new PgReservationWriter(session);
 
 after(async () => {
@@ -18,8 +20,8 @@ after(async () => {
 // `reservation` tiene clave foranea contra `warehouse`: los dos pares de la suite necesitan sus
 // almacenes antes de escribir una reserva.
 async function seedParents() {
-  await seedWarehouse(pool, 'WH-1', 'Central');
-  await seedWarehouse(pool, 'WH-2', 'Norte');
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
+  await seedWarehouse(pool, COMPANY, 'WH-2', 'Norte');
 }
 
 // El contrato crea su lector al empezar cada caso: ahi se trunca la base y se siembran los padres,

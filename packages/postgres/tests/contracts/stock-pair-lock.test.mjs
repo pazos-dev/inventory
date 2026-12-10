@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, WarehouseId } from '@pazos-dev/inventory-core';
+import { ArticleId, CompanyId, WarehouseId } from '@pazos-dev/inventory-core';
 
 import { PgSession, PgStockRepository } from '../../dist/index.js';
 import { createPool } from '../support/database.mjs';
 
 const pool = createPool();
 const other = createPool();
+// Las dos sesiones son de la misma empresa: el par que se bloquea es el mismo, no dos ajenos.
+const COMPANY = new CompanyId('stock-pair-lock-contract');
 
 after(async () => {
   await pool.end();
@@ -31,8 +33,8 @@ function gate() {
 }
 
 test('the pair lock keeps a second transaction waiting until the first one ends', async () => {
-  const one = new PgSession(pool);
-  const otherSession = new PgSession(other);
+  const one = new PgSession(pool, COMPANY);
+  const otherSession = new PgSession(other, COMPANY);
   const locked = gate();
   const order = [];
 
@@ -79,8 +81,8 @@ test('the pair lock keeps a second transaction waiting until the first one ends'
 // pares de una vez. Este caso no parte cada toma en dos llamadas a proposito: dos llamadas sueltas en
 // orden inverso se cruzan aunque cada una ordene su propia lista, y eso no es lo que el puerto promete.
 test('two transactions locking the same two pairs in opposite input order do not deadlock', async () => {
-  const one = new PgSession(pool);
-  const otherSession = new PgSession(other);
+  const one = new PgSession(pool, COMPANY);
+  const otherSession = new PgSession(other, COMPANY);
   const errors = [];
 
   const left = one

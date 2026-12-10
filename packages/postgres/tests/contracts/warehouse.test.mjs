@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { Warehouse } from '@pazos-dev/inventory-core';
+import { CompanyId, Warehouse } from '@pazos-dev/inventory-core';
 import {
   warehouseReaderContract,
   warehouseWriterContract,
@@ -12,7 +12,8 @@ import { PgWarehouseReader, PgWarehouseWriter } from '../../dist/index.js';
 import { createPool, resetDatabase } from '../support/database.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('warehouse-contract');
+const session = new PgSession(pool, COMPANY);
 const reader = new PgWarehouseReader(session);
 const writer = new PgWarehouseWriter(session);
 

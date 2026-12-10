@@ -11,8 +11,15 @@ export const databaseUrl = ensureDatabase();
 
 let schemaApplied = false;
 
-export function createPool() {
-  return new Pool({ connectionString: databaseUrl, max: 8 });
+/**
+ * Un pool contra la base de los contratos.
+ *
+ * `max` existe para la prueba de aislamiento: con un solo cliente, dos empresas caen en la misma
+ * conexion y una variable que quedara pegada al pool se nota. Con el default, `pg` reparte y el caso
+ * no mediria nada.
+ */
+export function createPool(max = 8) {
+  return new Pool({ connectionString: databaseUrl, max });
 }
 
 /**
