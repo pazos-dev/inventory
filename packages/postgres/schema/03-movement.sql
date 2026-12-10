@@ -33,6 +33,12 @@ create table movement (
 -- deja el `order by` resuelto por el mismo recorrido, y la empresa adelante lo deja acotado a una.
 create index movement_article on movement (company_id, article_id, recorded_seq);
 
+-- El historial de una empresa en orden de registro, que es como lo recorren `list` y `listAfter`: la
+-- secuencia sola es un unico global, asi que sin este indice cada pagina se pasea por los movimientos
+-- de todas las empresas y descarta los ajenos. Medido con 200.000 de una y 2.000 de otra: 84 ms y 3.020
+-- buffers por pagina contra 0,2 ms y 2 buffers.
+create index movement_company_recorded on movement (company_id, recorded_seq);
+
 -- `findByReference` filtra por referencia, que es opaca y de la empresa que la emitio.
 create index movement_reference on movement (company_id, reference);
 
