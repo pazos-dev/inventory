@@ -2,6 +2,7 @@ import type { LocationId } from '../../domain/location/index.js';
 import type { ArticleId } from '../../domain/shared/index.js';
 import type { LotId, Stock, StockMinimum } from '../../domain/stock/index.js';
 import type { WarehouseId } from '../../domain/warehouse/index.js';
+import type { PageQuery } from '../shared/index.js';
 
 /**
  * Clave de una existencia: articulo, almacen, lote y ubicacion.
@@ -24,6 +25,9 @@ export interface StockKey {
  * Los dos son opcionales y acotan: con almacen la respuesta se limita a ese par, con ubicacion a lo
  * que esa ubicacion guarda del articulo, y con los dos a lo que cumple las dos cosas. Sin ninguno
  * la respuesta es el articulo entero.
+ *
+ * Acotan el recorrido, no lo reinician: el cursor continua dentro de lo acotado, asi que el orden
+ * sigue siendo el mismo y la pagina siguiente es lo que falta de esa misma secuencia.
  */
 export interface StockFilter {
   readonly warehouseId?: WarehouseId;
@@ -45,8 +49,9 @@ export interface StockPair {
  * Lectura de existencias, sin ninguna forma de escribir.
  *
  * `findMany` pide la identidad completa porque el movimiento ya sabe que lote toca, lote incluido.
- * `findByPairs` pide varios pares articulo + almacen en un solo viaje, `findByArticle` es la lectura
- * por articulo, con filtros opcionales, y `findByLocation` la lectura por ubicacion, que es la que
+ * `findByPairs` pide varios pares articulo + almacen en un solo viaje, `findByArticle` y
+ * `findByArticleAfter` son las dos lecturas por articulo —por `offset` y por cursor, con el mismo
+ * orden y los mismos filtros opcionales— y `findByLocation` la lectura por ubicacion, que es la que
  * decide si una ubicacion todavia guarda existencias.
  */
 export interface StockReader {
@@ -63,13 +68,76 @@ export interface StockReader {
   findByPairs(pairs: readonly StockPair[]): Promise<readonly Stock[]>;
 
   /**
-   * Una existencia por lote y ubicacion, sin orden garantizado; el articulo o el filtro que no
-   * tiene existencias responde `[]`.
+   * Una pagina de las existencias del articulo **en el orden que declara este contrato**, por
+   * `limit`/`offset`: la pantalla que pregunta por la pagina que le toca no lleva cursor. El filtro
+   * que no tiene existencias responde `[]`.
    *
-   * Sin filtros no hay nada que acotar: la respuesta cruza todos los almacenes y ubicaciones del
-   * articulo. No hay promesa de orden ni de pagina: el adaptador devuelve lo que tiene.
+   * El orden es parte del contrato y no un detalle del adaptador: es el mismo que declara
+   * `findByArticleAfter` —**`warehouseId`, despues `lotId` con los nulos primero, despues
+   * `locationId` con los nulos primero**— y es lo que hace que las dos lecturas den el mismo
+   * recorrido. Concatenar estas paginas y caminar con el cursor son la misma secuencia, y el contrato
+   * lo exige con un caso; sin ese orden serian dos listas distintas y quien recorre leeria la que
+   * eligio. El orden es total dentro del articulo porque la clave de una existencia es el articulo, el
+   * almacen, el lote y la ubicacion.
+   *
+   * `filter` acota igual que en la lectura por cursor: con almacen la respuesta se limita a ese par,
+   * con ubicacion a lo que esa ubicacion guarda del articulo, y sin ninguno es el articulo entero.
+   *
+   * Hasta `limit` existencias: el caso de uso pide `limit + 1` y recorta para responder `hasMore`. Un
+   * `offset` mas alla del final es una pagina vacia, que es el final de la lectura.
    */
-  findByArticle(articleId: ArticleId, filter?: StockFilter): Promise<readonly Stock[]>;
+  findByArticle(
+    articleId: ArticleId,
+    query: PageQuery,
+    filter?: StockFilter,
+  ): Promise<readonly Stock[]>;
+
+  /**
+   * Una pagina de las existencias del articulo **en el orden que declara este contrato**, despues de
+   * ese cursor: `null` arranca en la primera. El filtro que no tiene existencias responde `[]`.
+   *
+   * El cursor es la clave de la ultima fila devuelta y la pagina siguiente es el tramo que va
+   * despues, asi que sin ese orden dos paginas consecutivas no componen la misma secuencia que una
+   * sola y quien recorre repite o saltea filas.
+   *
+   * El orden es **`warehouseId`, despues `lotId` con los nulos primero, despues `locationId` con los
+   * nulos primero**, y es total: dentro del articulo, dos existencias distintas no comparten esa
+   * terna, porque la clave de una existencia es el articulo, el almacen, el lote y la ubicacion. Una
+   * pagina vacia es el final de la lectura.
+   *
+   * `lotId: null` y `locationId: null` son valores del orden, no ausencias: la existencia sin lote va
+   * antes que todas las que lo tienen, y lo mismo la que no esta ubicada. Un cursor con lote nulo
+   * quiere decir «ya se leyeron las sin lote de ese almacen», no «el menor de los textos»: compararlo
+   * como si el nulo fuera un texto vacio puede dejar filas afuera, asi que el sentinelo que use el
+   * adaptador no puede coincidir con una identidad legal —un id en blanco no lo es— ni cambiar el
+   * lugar de la fila en el orden. El mecanismo es del adaptador; el orden y la exactitud son del
+   * puerto.
+   *
+   * El cursor es la `StockKey` de la ultima fila devuelta. Lleva el articulo porque la clave lo lleva,
+   * pero quien pide ya lo nombro en el primer argumento: el cursor de otro articulo no esta en esta
+   * secuencia y el adaptador falla en vez de continuar.
+   *
+   * Por eso esta lectura pagina por keyset: con el cursor la pagina es un rango del indice y cuesta
+   * lo mismo al principio que al final, mientras que con `offset` cada viaje recorre lo ya leido para
+   * descartarlo. Las dos lecturas existen porque no prometen lo mismo —con `offset` una fila insertada
+   * antes del punto repetiria o saltearia una fila, con cursor no—, y comparten el orden para que el
+   * recorrido sea el mismo.
+   *
+   * `filter` acota y el cursor continua dentro de lo acotado: los dos combinados son la secuencia de
+   * esa lectura, asi que el recorrido de un almacen o de una ubicacion se hace con el mismo cursor y
+   * el mismo orden que el del articulo entero.
+   *
+   * Hasta `limit` existencias: el caso de uso pide `limit + 1` y recorta para responder `hasMore`.
+   *
+   * Un cursor que no existe no puede responder una pagina vacia: eso cortaria la lectura en silencio
+   * y quien la recorre creeria haber llegado al final. El adaptador falla.
+   */
+  findByArticleAfter(
+    articleId: ArticleId,
+    after: StockKey | null,
+    limit: number,
+    filter?: StockFilter,
+  ): Promise<readonly Stock[]>;
 
   /**
    * Todas las existencias de una ubicacion, de cualquier articulo y lote, sin orden garantizado.

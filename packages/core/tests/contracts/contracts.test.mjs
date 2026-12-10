@@ -46,6 +46,36 @@ function stockKey(articleId, warehouseId, lotId, locationId) {
   return JSON.stringify([articleId, warehouseId, lotId ?? null, locationId ?? null]);
 }
 
+/** Texto o nulo: el nulo va primero, como lo declara el contrato de la lectura por articulo. */
+function compareNullableText(left, right) {
+  if (left === right) return 0;
+  if (left === null) return -1;
+  if (right === null) return 1;
+
+  return left < right ? -1 : 1;
+}
+
+function compareText(left, right) {
+  return left === right ? 0 : left < right ? -1 : 1;
+}
+
+/** La terna del contrato: almacen, despues lote con los nulos primero, despues ubicacion. */
+function compareStockOrder(left, right) {
+  return (
+    compareText(left.warehouseId.value, right.warehouseId.value) ||
+    compareNullableText(left.lotId?.value ?? null, right.lotId?.value ?? null) ||
+    compareNullableText(left.locationId?.value ?? null, right.locationId?.value ?? null)
+  );
+}
+
+function hasStockKey(stock, after) {
+  return (
+    stock.warehouseId.value === after.warehouseId.value &&
+    (stock.lotId?.value ?? null) === (after.lotId?.value ?? null) &&
+    (stock.locationId?.value ?? null) === (after.locationId?.value ?? null)
+  );
+}
+
 function createMovementWriter() {
   const movements = new Map();
 
@@ -122,6 +152,19 @@ function createStockRepository(initial = []) {
     }
   };
 
+  /** Las existencias del articulo que el filtro deja pasar, en el orden del contrato. */
+  const matching = (articleId, filter) =>
+    [...stocks.values()]
+      .filter(
+        (stock) =>
+          stock.articleId.value === articleId.value &&
+          (filter?.warehouseId === undefined ||
+            stock.warehouseId.value === filter.warehouseId.value) &&
+          (filter?.locationId === undefined ||
+            stock.locationId?.value === filter.locationId.value),
+      )
+      .sort(compareStockOrder);
+
   return {
     findMany: async (keys) =>
       keys.flatMap(({ articleId, warehouseId, lotId, locationId }) => {
@@ -135,15 +178,31 @@ function createStockRepository(initial = []) {
         );
         return found === undefined ? [] : [found];
       }),
-    findByArticle: async (articleId, filter) =>
-      [...stocks.values()].filter(
-        (stock) =>
-          stock.articleId.value === articleId.value &&
-          (filter?.warehouseId === undefined ||
-            stock.warehouseId.value === filter.warehouseId.value) &&
-          (filter?.locationId === undefined ||
-            stock.locationId?.value === filter.locationId.value),
-      ),
+    // Offset sobre la terna del contrato: el que pagina no lleva cursor, lleva el salto.
+    findByArticle: async (articleId, query, filter) =>
+      matching(articleId, filter).slice(query.offset, query.offset + query.limit),
+    // Keyset sobre la terna del contrato: desde el cursor hasta el final, nunca desde el principio.
+    findByArticleAfter: async (articleId, after, limit, filter) => {
+      const ordered = matching(articleId, filter);
+
+      if (after === null) {
+        return ordered.slice(0, limit);
+      }
+
+      // El cursor es una clave de este articulo: comparar solo almacen, lote y ubicacion aceptaria la
+      // clave de otro articulo, que es un valor legal aca, y la pagina arrancaria en el medio.
+      if (after.articleId.value !== articleId.value) {
+        throw new Error(`there is no stock of ${articleId.value} with the key of ${after.articleId.value}`);
+      }
+
+      const cursor = ordered.findIndex((stock) => hasStockKey(stock, after));
+      // Un cursor que no existe no puede responder una pagina vacia: cortaria la lectura.
+      if (cursor === -1) {
+        throw new Error(`there is no stock with the key of ${after.warehouseId.value}`);
+      }
+
+      return ordered.slice(cursor + 1, cursor + 1 + limit);
+    },
     findByLocation: async (locationId) =>
       [...stocks.values()].filter((stock) => stock.locationId?.value === locationId.value),
     findByPairs: async (pairs) =>
@@ -294,12 +353,33 @@ function createReservationHarness() {
 function createLocationStore() {
   const locations = new Map();
 
+  /** Las ubicaciones del almacen en el orden del contrato. */
+  const ordered = (warehouseId) =>
+    [...locations.values()]
+      .filter((location) => location.warehouseId.value === warehouseId.value)
+      .sort((left, right) => left.id.value.localeCompare(right.id.value));
+
   return {
     findById: async (id) => locations.get(id.value) ?? null,
+    // Offset sobre el orden de id: el que pagina no lleva cursor, lleva el salto.
     listByWarehouse: async (warehouseId, query) =>
-      [...locations.values()]
-        .filter((location) => location.warehouseId.value === warehouseId.value)
-        .slice(query.offset, query.offset + query.limit),
+      ordered(warehouseId).slice(query.offset, query.offset + query.limit),
+    // Keyset sobre el orden de id: desde el cursor hasta el final, nunca desde el principio.
+    listByWarehouseAfter: async (warehouseId, after, limit) => {
+      const all = ordered(warehouseId);
+
+      if (after === null) {
+        return all.slice(0, limit);
+      }
+
+      const cursor = all.findIndex((location) => location.id.equals(after));
+      // Un cursor que no existe no puede responder una pagina vacia: cortaria el listado.
+      if (cursor === -1) {
+        throw new Error(`there is no location with id ${after.value}`);
+      }
+
+      return all.slice(cursor + 1, cursor + 1 + limit);
+    },
     existsInWarehouse: async (warehouseId) =>
       [...locations.values()].some(
         (location) => location.warehouseId.value === warehouseId.value,

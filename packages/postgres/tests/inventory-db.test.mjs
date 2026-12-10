@@ -40,7 +40,10 @@ test('the ports the facade hands over share one session', async () => {
   // Escribe y lee por la fachada: si algun puerto se hubiera armado con otra sesion, la existencia
   // escrita no aparecería en la lectura.
   await db.stocks.repository.saveMany([stock(5)]);
-  const stored = await db.stocks.reader.findByArticle(new ArticleId('ART-1'));
+  const stored = await db.stocks.reader.findByArticle(new ArticleId('ART-1'), {
+    limit: 10,
+    offset: 0,
+  });
 
   assert.equal(stored.length, 1);
   assert.equal(stored[0]?.quantity.value, 5);

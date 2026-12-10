@@ -1,6 +1,7 @@
-import { after } from 'node:test';
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
 
-import { CompanyId } from '@pazos-dev/inventory-core';
+import { ArticleId, CompanyId, LotId, Stock, WarehouseId } from '@pazos-dev/inventory-core';
 import { stockReaderContract } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession } from '../../dist/index.js';
@@ -44,3 +45,39 @@ async function createReader() {
 }
 
 stockReaderContract({ createReader });
+
+test('stock reader refuses a cursor that does not exist instead of ending the reading', async () => {
+  const reader = await createReader();
+  const article = new ArticleId('ART-1');
+  const warehouse = new WarehouseId('WH-1');
+
+  await reader.saveMany([
+    new Stock({
+      articleId: article.value,
+      warehouseId: warehouse.value,
+      lotId: null,
+      locationId: null,
+      quantity: 5,
+    }),
+  ]);
+
+  // Una pagina vacia se lee como el final: con un cursor que no existe, el que recorre el articulo se
+  // quedaria con media lista y sin senal de que le falta el resto.
+  await assert.rejects(
+    () =>
+      reader.findByArticleAfter(
+        article,
+        {
+          articleId: article,
+          warehouseId: warehouse,
+          lotId: new LotId('LOT-UNKNOWN'),
+          locationId: null,
+        },
+        10,
+      ),
+    (error) =>
+      error.name === 'UnknownStockCursorError' &&
+      error.message ===
+        'there is no stock for article ART-1, warehouse WH-1, lot LOT-UNKNOWN and location none: the reading cannot continue from it',
+  );
+});
