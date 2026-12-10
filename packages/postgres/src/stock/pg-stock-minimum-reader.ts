@@ -23,11 +23,18 @@ export class PgStockMinimumReader implements StockMinimumReader {
       return [];
     }
 
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<StockMinimumRow>(
       `select article_id, warehouse_id, minimum
         from stock_minimum
-        where (article_id, warehouse_id) in (select * from unnest($1::text[], $2::text[]))`,
-      [keys.map((key) => key.articleId.value), keys.map((key) => key.warehouseId.value)],
+        where company_id = $1
+          and (article_id, warehouse_id) in (select * from unnest($2::text[], $3::text[]))`,
+      [
+        company.value,
+        keys.map((key) => key.articleId.value),
+        keys.map((key) => key.warehouseId.value),
+      ],
     );
 
     return rows.map(

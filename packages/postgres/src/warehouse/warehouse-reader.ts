@@ -11,9 +11,11 @@ export class PgWarehouseReader implements WarehouseReader {
   }
 
   async findById(id: WarehouseId): Promise<Warehouse | null> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<WarehouseRow>(
-      `select ${WAREHOUSE_COLUMNS} from warehouse where id = $1`,
-      [id.value],
+      `select ${WAREHOUSE_COLUMNS} from warehouse where company_id = $1 and id = $2`,
+      [company.value, id.value],
     );
 
     const [row] = rows;
@@ -23,9 +25,12 @@ export class PgWarehouseReader implements WarehouseReader {
 
   /** Ordena por id: una pagina sin orden explicito depende del plan y no se puede continuar. */
   async list(query: PageQuery): Promise<readonly Warehouse[]> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<WarehouseRow>(
-      `select ${WAREHOUSE_COLUMNS} from warehouse order by id limit $1 offset $2`,
-      [query.limit, query.offset],
+      `select ${WAREHOUSE_COLUMNS} from warehouse where company_id = $1 ` +
+        'order by id limit $2 offset $3',
+      [company.value, query.limit, query.offset],
     );
 
     return rows.map(toWarehouse);

@@ -1,5 +1,6 @@
 import { after } from 'node:test';
 
+import { CompanyId } from '@pazos-dev/inventory-core';
 import { stockReaderContract } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession } from '../../dist/index.js';
@@ -8,7 +9,8 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('stock-reader-contract');
+const session = new PgSession(pool, COMPANY);
 
 after(async () => {
   await pool.end();
@@ -17,15 +19,15 @@ after(async () => {
 // Almacenes y ubicaciones que las claves foraneas exigen. La suite escribe existencias; las filas
 // padre que no le tocan a ella las crea el fixture.
 async function seedParents() {
-  await seedWarehouse(pool, 'WH-1', 'Central');
-  await seedWarehouse(pool, 'WH-2', 'Norte');
-  await seedLocation(pool, {
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
+  await seedWarehouse(pool, COMPANY, 'WH-2', 'Norte');
+  await seedLocation(pool, COMPANY, {
     id: 'LOC-1',
     warehouseId: 'WH-1',
     segments: ['A', '1'],
     code: 'LOC-1',
   });
-  await seedLocation(pool, {
+  await seedLocation(pool, COMPANY, {
     id: 'LOC-2',
     warehouseId: 'WH-1',
     segments: ['A', '2'],

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, MovementCommands, WarehouseId } from '@pazos-dev/inventory-core';
+import { ArticleId, CompanyId, MovementCommands, WarehouseId } from '@pazos-dev/inventory-core';
 
 import {
   PgMovementReader,
@@ -14,6 +14,7 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
+const COMPANY = new CompanyId('registration-race-contract');
 
 after(async () => {
   await pool.end();
@@ -24,7 +25,7 @@ const occurredAt = new Date('2026-01-15T10:00:00.000Z');
 const pair = { articleId: new ArticleId('ART-1'), warehouseId: new WarehouseId('WH-1') };
 
 // Catalogo de otro modulo: el articulo existe y se sigue por lote, que es lo que el movimiento declara.
-const articles = { describe: async () => ({ exists: true, lotPolicy: 'required' }) };
+const articles = { company: COMPANY, describe: async () => ({ exists: true, lotPolicy: 'required' }) };
 
 // Sin minimos no hay aviso: el registro no vuelve a leer existencias por el minimo.
 const minimums = { findMany: async () => [] };
@@ -125,8 +126,8 @@ function purchase(id, quantity) {
 
 test('two concurrent registrations on the same stock identity leave the sum of both', async () => {
   await resetDatabase(pool);
-  await seedWarehouse(pool, 'WH-1', 'Central');
-  await seedLocation(pool, {
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
+  await seedLocation(pool, COMPANY, {
     id: 'LOC-1',
     warehouseId: 'WH-1',
     segments: ['A', '1'],
@@ -135,8 +136,8 @@ test('two concurrent registrations on the same stock identity leave the sum of b
 
   // Dos sesiones y no una: los dos registros tienen que abrir su propia conexion, o el segundo trabajo
   // se uniria a la transaccion del primero y no habria carrera que probar.
-  const one = dependencies(new PgSession(pool));
-  const other = dependencies(new PgSession(pool));
+  const one = dependencies(new PgSession(pool, COMPANY));
+  const other = dependencies(new PgSession(pool, COMPANY));
   const [insertedFirst, insertedSecond] = synchronizeInserts([
     one.deps.movements,
     other.deps.movements,
@@ -160,7 +161,10 @@ test('two concurrent registrations on the same stock identity leave the sum of b
   assert.equal(stored[0]?.quantity.value, 8);
 
   // El historial y la existencia tienen que decir lo mismo: el hecho perdido quedaria solo en uno.
-  const history = await new PgMovementReader(new PgSession(pool)).list({ limit: 10, offset: 0 });
+  const history = await new PgMovementReader(new PgSession(pool, COMPANY)).list({
+    limit: 10,
+    offset: 0,
+  });
 
   assert.deepEqual(
     history.map((movement) => movement.id.value).sort(),

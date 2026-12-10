@@ -2,6 +2,7 @@
 // `packages/postgres/tests/contracts/registration-race.test.mjs`: el articulo es de otro modulo, no
 // hay minimos, no hay reservas y la ubicacion del efecto existe en su almacen. El resto —movimientos,
 // existencias y unidad de trabajo— va al adaptador real, que es lo que se quiere medir.
+import { BENCH_COMPANY } from './database.mjs';
 
 export function articleCatalog(identities) {
   const policies = new Map(
@@ -9,6 +10,7 @@ export function articleCatalog(identities) {
   );
 
   return {
+    company: BENCH_COMPANY,
     describe: async (articleId) => ({
       exists: true,
       lotPolicy: policies.get(articleId.value) ?? 'none',

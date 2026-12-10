@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, LocationId, Stock, WarehouseId } from '@pazos-dev/inventory-core';
+import { ArticleId, CompanyId, LocationId, Stock, WarehouseId } from '@pazos-dev/inventory-core';
 
 import { InventoryDb, PgSession } from '../dist/index.js';
 import { createPool, databaseUrl, resetDatabase } from './support/database.mjs';
 import { seedLocation, seedWarehouse } from './support/seed.mjs';
 
 const pool = createPool();
+// La empresa es el alcance de la instancia: toda fachada de esta suite se arma con la misma.
+const COMPANY = new CompanyId('facade-contract');
 
 after(async () => {
   await pool.end();
@@ -25,10 +27,15 @@ function stock(quantity) {
 
 test('the ports the facade hands over share one session', async () => {
   await resetDatabase(pool);
-  await seedWarehouse(pool, 'WH-1', 'Central');
-  await seedLocation(pool, { id: 'LOC-1', warehouseId: 'WH-1', segments: ['A', '1'], code: 'LOC-1' });
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
+  await seedLocation(pool, COMPANY, {
+    id: 'LOC-1',
+    warehouseId: 'WH-1',
+    segments: ['A', '1'],
+    code: 'LOC-1',
+  });
 
-  const db = InventoryDb.fromSession(new PgSession(pool));
+  const db = InventoryDb.fromSession(new PgSession(pool, COMPANY));
 
   // Escribe y lee por la fachada: si algun puerto se hubiera armado con otra sesion, la existencia
   // escrita no aparecería en la lectura.
@@ -54,8 +61,8 @@ test('the ports the facade hands over share one session', async () => {
 });
 
 test('the facade hands the core the dependencies of a registration', async () => {
-  const db = InventoryDb.fromSession(new PgSession(pool));
-  const articles = { describe: async () => ({ exists: true, lotPolicy: 'optional' }) };
+  const db = InventoryDb.fromSession(new PgSession(pool, COMPANY));
+  const articles = { company: COMPANY, describe: async () => ({ exists: true, lotPolicy: 'optional' }) };
 
   const dependencies = db.movementDependencies(articles);
 
@@ -76,7 +83,7 @@ test('the facade hands the core the dependencies of a registration', async () =>
 });
 
 test('a borrowed pool survives closing the facade', async () => {
-  const db = InventoryDb.fromPool(pool);
+  const db = InventoryDb.fromPool(pool, COMPANY.value);
 
   await db.close();
 
@@ -87,7 +94,7 @@ test('a borrowed pool survives closing the facade', async () => {
 });
 
 test('a pool the facade opened is closed with it', async () => {
-  const db = InventoryDb.connect({ connectionString: databaseUrl, max: 2 });
+  const db = InventoryDb.connect({ connectionString: databaseUrl, max: 2 }, COMPANY.value);
 
   await db.close();
 
@@ -95,7 +102,7 @@ test('a pool the facade opened is closed with it', async () => {
 });
 
 test('a facade from connect bounds the statement by default', async () => {
-  const db = InventoryDb.connect(databaseUrl);
+  const db = InventoryDb.connect(databaseUrl, COMPANY.value);
 
   const { rows } = await db.session.query('show statement_timeout');
 
@@ -106,7 +113,10 @@ test('a facade from connect bounds the statement by default', async () => {
 });
 
 test('the caller overrides the default statement timeout', async () => {
-  const db = InventoryDb.connect({ connectionString: databaseUrl, statement_timeout: 5000 });
+  const db = InventoryDb.connect(
+    { connectionString: databaseUrl, statement_timeout: 5000 },
+    COMPANY.value,
+  );
 
   const { rows } = await db.session.query('show statement_timeout');
 
@@ -116,11 +126,14 @@ test('the caller overrides the default statement timeout', async () => {
 });
 
 test('a connection that does not answer is cut instead of waiting forever', async () => {
-  const db = InventoryDb.connect({
-    // Direccion reservada que no enruta: la conexion se queda esperando y solo el timeout la corta.
-    connectionString: 'postgres://postgres@240.0.0.1:5432/inventory_test',
-    connectionTimeoutMillis: 1,
-  });
+  const db = InventoryDb.connect(
+    {
+      // Direccion reservada que no enruta: la conexion se queda esperando y solo el timeout la corta.
+      connectionString: 'postgres://postgres@240.0.0.1:5432/inventory_test',
+      connectionTimeoutMillis: 1,
+    },
+    COMPANY.value,
+  );
 
   await assert.rejects(db.session.query('select 1'));
 
@@ -128,7 +141,7 @@ test('a connection that does not answer is cut instead of waiting forever', asyn
 });
 
 test('a connection string configures the facade, and closing it twice is a no-op', async () => {
-  const db = InventoryDb.connect(databaseUrl);
+  const db = InventoryDb.connect(databaseUrl, COMPANY.value);
 
   const { rows } = await db.session.query('select 1 as one');
 

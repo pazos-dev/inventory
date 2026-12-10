@@ -1,3 +1,4 @@
+import { BENCH_COMPANY } from './database.mjs';
 import { rotating } from './samples.mjs';
 import {
   EXISTS_IN_WAREHOUSE,
@@ -27,10 +28,10 @@ export function directOperations({ pool, samples, keys, operations }) {
       await pool.query(FIND_BY_PAIRS, findByPairsValues(pairWindow()));
     },
     findByArticle: async () => {
-      await pool.query(FIND_BY_ARTICLE, [articleWindow()[0]]);
+      await pool.query(FIND_BY_ARTICLE, [BENCH_COMPANY, articleWindow()[0]]);
     },
     existsInWarehouse: async () => {
-      await pool.query(EXISTS_IN_WAREHOUSE, [warehouseWindow()[0]]);
+      await pool.query(EXISTS_IN_WAREHOUSE, [BENCH_COMPANY, warehouseWindow()[0]]);
     },
   };
 

@@ -8,6 +8,8 @@ test('the package exposes exactly the intended public surface', () => {
     'ApplicationError',
     'ArticleId',
     'ArticleIdError',
+    'CompanyId',
+    'CompanyIdError',
     'DomainError',
     'InsufficientAvailableStockError',
     'Location',

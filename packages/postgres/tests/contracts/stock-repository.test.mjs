@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { ArticleId, Movement, Stock } from '@pazos-dev/inventory-core';
+import { ArticleId, CompanyId, Movement, Stock } from '@pazos-dev/inventory-core';
 import { stockRepositoryContract } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession, PgUnitOfWork } from '../../dist/index.js';
@@ -11,7 +11,8 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('stock-repository-contract');
+const session = new PgSession(pool, COMPANY);
 const unitOfWork = new PgUnitOfWork(session);
 
 after(async () => {
@@ -21,15 +22,15 @@ after(async () => {
 // Almacenes y ubicaciones que las claves foraneas exigen. La suite escribe existencias; las filas
 // padre que no le tocan a ella las crea el fixture.
 async function seedParents() {
-  await seedWarehouse(pool, 'WH-1', 'Central');
-  await seedWarehouse(pool, 'WH-2', 'Norte');
-  await seedLocation(pool, {
+  await seedWarehouse(pool, COMPANY, 'WH-1', 'Central');
+  await seedWarehouse(pool, COMPANY, 'WH-2', 'Norte');
+  await seedLocation(pool, COMPANY, {
     id: 'LOC-1',
     warehouseId: 'WH-1',
     segments: ['A', '1'],
     code: 'LOC-1',
   });
-  await seedLocation(pool, {
+  await seedLocation(pool, COMPANY, {
     id: 'LOC-2',
     warehouseId: 'WH-1',
     segments: ['A', '2'],
@@ -170,7 +171,7 @@ test('a rebuild window cannot lose a movement its snapshot never saw', async () 
 
   // El registro va por otra sesion: con la del rebuild, su trabajo se uniria a la misma transaccion
   // y no habria nada que probar.
-  const otherSession = new PgSession(pool);
+  const otherSession = new PgSession(pool, COMPANY);
   const otherUnitOfWork = new PgUnitOfWork(otherSession);
   const otherStocks = new PgStockRepository(otherSession);
   const otherMovements = new PgMovementWriter(otherSession);
@@ -217,7 +218,7 @@ test('a movement the rebuild never read survives when it lands on another identi
   await movements.insert(inbound('MOV-1', 1));
   await stocks.saveMany([storedAt('LOC-1', 1)]);
 
-  const otherSession = new PgSession(pool);
+  const otherSession = new PgSession(pool, COMPANY);
   const otherUnitOfWork = new PgUnitOfWork(otherSession);
   const otherStocks = new PgStockRepository(otherSession);
   const otherMovements = new PgMovementWriter(otherSession);
@@ -269,7 +270,7 @@ test('an exclusive window waits for the write in flight and then reads it', asyn
   await resetDatabase(pool);
   await seedParents();
 
-  const writerSession = new PgSession(pool);
+  const writerSession = new PgSession(pool, COMPANY);
   const writerUnitOfWork = new PgUnitOfWork(writerSession);
   const writerMovements = new PgMovementWriter(writerSession);
 

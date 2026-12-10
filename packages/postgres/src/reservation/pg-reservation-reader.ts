@@ -52,9 +52,11 @@ export class PgReservationReader implements ReservationReader {
   }
 
   async findById(id: ReservationId): Promise<Reservation | null> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<ReservationRow>(
-      `${SELECT_RESERVATION} where id = $1`,
-      [id.value],
+      `${SELECT_RESERVATION} where company_id = $1 and id = $2`,
+      [company.value, id.value],
     );
     const row = rows[0];
 
@@ -68,25 +70,34 @@ export class PgReservationReader implements ReservationReader {
 
     // Los estados finales no comprometen existencia, y el par se cruza por lote, ubicacion y
     // referencia: sumar lo comprometido es cosa de quien pregunta.
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<ReservationRow>(
       `${SELECT_RESERVATION}
-        where status = 'active'
+        where company_id = $1
+          and status = 'active'
           and exists (
             select 1
-            from unnest($1::text[], $2::text[]) as asked (article_id, warehouse_id)
+            from unnest($2::text[], $3::text[]) as asked (article_id, warehouse_id)
             where asked.article_id = reservation.article_id
               and asked.warehouse_id = reservation.warehouse_id
           )`,
-      [pairs.map((pair) => pair.articleId.value), pairs.map((pair) => pair.warehouseId.value)],
+      [
+        company.value,
+        pairs.map((pair) => pair.articleId.value),
+        pairs.map((pair) => pair.warehouseId.value),
+      ],
     );
 
     return rows.map(toReservation);
   }
 
   async findByReference(reference: string): Promise<readonly Reservation[]> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<ReservationRow>(
-      `${SELECT_RESERVATION} where reference = $1`,
-      [reference],
+      `${SELECT_RESERVATION} where company_id = $1 and reference = $2`,
+      [company.value, reference],
     );
 
     return rows.map(toReservation);

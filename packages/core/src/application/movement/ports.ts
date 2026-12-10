@@ -1,5 +1,5 @@
 import type { LotPolicy, Movement, MovementId } from '../../domain/movement/index.js';
-import type { ArticleId } from '../../domain/shared/index.js';
+import type { ArticleId, CompanyId } from '../../domain/shared/index.js';
 import type { LocationDirectory } from '../location/index.js';
 import type { ReservationReader, ReservationWriter } from '../reservation/index.js';
 import type { PageQuery } from '../shared/index.js';
@@ -16,8 +16,16 @@ export interface ArticleDescription {
  *
  * Una sola llamada devuelve las dos cosas que el caso de uso necesita —si existe y si se sigue por
  * lote— para no abrir dos viajes contra otro proyecto por el mismo hecho.
+ *
+ * La empresa es del alcance y no del pedido, aca y en el catalogo: el articulo se pregunta por su id
+ * porque `ART-1` es un codigo de cada empresa. El catalogo que se inyecta tiene que responder por la
+ * misma empresa que el motor —`movementDependencies` lo comprueba al armarlos—, o un movimiento de
+ * una empresa se validaria contra el articulo homonimo de otra.
  */
 export interface ArticleCatalog {
+  /** La empresa por la que este catalogo responde. */
+  readonly company: CompanyId;
+
   describe(articleId: ArticleId): Promise<ArticleDescription>;
 }
 

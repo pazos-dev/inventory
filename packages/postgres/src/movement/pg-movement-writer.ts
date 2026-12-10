@@ -1,4 +1,9 @@
-import type { Movement, MovementInsertion, MovementWriter } from '@pazos-dev/inventory-core';
+import type {
+  CompanyId,
+  Movement,
+  MovementInsertion,
+  MovementWriter,
+} from '@pazos-dev/inventory-core';
 import { ApplicationError } from '@pazos-dev/inventory-core';
 
 import type { PgSession } from '../pg/index.js';
@@ -32,11 +37,11 @@ export class MovementReadBackError extends ApplicationError {
 /** Lo unico que hace falta saber del insert: si devolvio la fila es porque la escribio. */
 type InsertedRow = { readonly id: string };
 
-const INSERT = `insert into movement (id, article_id, reason, reference, origin_warehouse_id,
-  origin_lot_id, origin_location_id, destination_warehouse_id, destination_lot_id,
-  destination_location_id, quantity, occurred_at)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-on conflict (id) do nothing
+const INSERT = `insert into movement (company_id, id, article_id, reason, reference,
+  origin_warehouse_id, origin_lot_id, origin_location_id, destination_warehouse_id,
+  destination_lot_id, destination_location_id, quantity, occurred_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+on conflict (company_id, id) do nothing
 returning id`;
 
 /**
@@ -56,8 +61,17 @@ export class PgMovementWriter implements MovementWriter {
   }
 
   async insert(movement: Movement): Promise<MovementInsertion> {
+    // La ventana compartida de la empresa la toma la transaccion al abrirse, antes del `begin`: adentro
+    // de la del registro no abre otra, asi que el hecho y su bloqueo commitean juntos.
+    return this.#session.transaction(undefined, async () =>
+      this.#insert(movement, this.#session.requireCompany()),
+    );
+  }
+
+  async #insert(movement: Movement, company: CompanyId): Promise<MovementInsertion> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const { rows } = await this.#session.query<InsertedRow>(INSERT, [
+        company.value,
         movement.id.value,
         movement.articleId.value,
         movement.reason,

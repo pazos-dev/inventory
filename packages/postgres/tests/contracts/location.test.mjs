@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 
-import { Location, WarehouseId } from '@pazos-dev/inventory-core';
+import { CompanyId, Location, WarehouseId } from '@pazos-dev/inventory-core';
 import {
   locationDirectoryContract,
   locationReaderContract,
@@ -14,7 +14,8 @@ import { createPool, resetDatabase } from '../support/database.mjs';
 import { seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
-const session = new PgSession(pool);
+const COMPANY = new CompanyId('location-contract');
+const session = new PgSession(pool, COMPANY);
 const reader = new PgLocationReader(session);
 const writer = new PgLocationWriter(session);
 const directory = new PgLocationDirectory(session);
@@ -27,7 +28,7 @@ after(async () => {
 // siembran, y la base se limpia antes en cada caso.
 async function emptyDatabase(...warehouseIds) {
   await resetDatabase(pool);
-  for (const id of warehouseIds) await seedWarehouse(pool, id);
+  for (const id of warehouseIds) await seedWarehouse(pool, COMPANY, id);
 }
 
 async function seedLocations(_directory, locations) {

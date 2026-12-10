@@ -42,9 +42,11 @@ export class PgMovementReader implements MovementReader {
   }
 
   async findById(id: MovementId): Promise<Movement | null> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<MovementRow>(
-      `select ${MOVEMENT_COLUMNS} from movement where id = $1`,
-      [id.value],
+      `select ${MOVEMENT_COLUMNS} from movement where company_id = $1 and id = $2`,
+      [company.value, id.value],
     );
     const row = rows[0];
 
@@ -52,9 +54,12 @@ export class PgMovementReader implements MovementReader {
   }
 
   async list(query: PageQuery): Promise<readonly Movement[]> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<MovementRow>(
-      `select ${MOVEMENT_COLUMNS} from movement order by recorded_seq limit $1 offset $2`,
-      [query.limit, query.offset],
+      `select ${MOVEMENT_COLUMNS} from movement where company_id = $1 ` +
+        'order by recorded_seq limit $2 offset $3',
+      [company.value, query.limit, query.offset],
     );
 
     return rows.map(movementFromRow);
@@ -65,20 +70,26 @@ export class PgMovementReader implements MovementReader {
    * la pagina es lo que sigue, sin recorrer lo anterior.
    */
   async listAfter(after: MovementId | null, limit: number): Promise<readonly Movement[]> {
+    const company = this.#session.requireCompany();
+
     if (after === null) {
       const { rows } = await this.#session.query<MovementRow>(
-        `select ${MOVEMENT_COLUMNS} from movement order by recorded_seq limit $1`,
-        [limit],
+        `select ${MOVEMENT_COLUMNS} from movement where company_id = $1 ` +
+          'order by recorded_seq limit $2',
+        [company.value, limit],
       );
 
       return rows.map(movementFromRow);
     }
 
+    // El subselect que resuelve el cursor filtra por la empresa: el mismo id puede existir en otra y
+    // sin el alcance devolveria mas de una fila en vez de una secuencia.
     const { rows } = await this.#session.query<MovementRow>(
       `select ${MOVEMENT_COLUMNS} from movement ` +
-        'where recorded_seq > (select recorded_seq from movement where id = $1) ' +
-        'order by recorded_seq limit $2',
-      [after.value, limit],
+        'where company_id = $1 ' +
+        'and recorded_seq > (select recorded_seq from movement where company_id = $1 and id = $2) ' +
+        'order by recorded_seq limit $3',
+      [company.value, after.value, limit],
     );
 
     // Una pagina vacia es el final de la historia o un cursor que no existe, y solo el cursor lo
@@ -91,9 +102,12 @@ export class PgMovementReader implements MovementReader {
   }
 
   async #requireCursor(after: MovementId): Promise<void> {
-    const { rowCount } = await this.#session.query('select 1 from movement where id = $1', [
-      after.value,
-    ]);
+    const company = this.#session.requireCompany();
+
+    const { rowCount } = await this.#session.query(
+      'select 1 from movement where company_id = $1 and id = $2',
+      [company.value, after.value],
+    );
 
     if (rowCount === 0) {
       throw new UnknownMovementCursorError(after.value);
@@ -101,19 +115,24 @@ export class PgMovementReader implements MovementReader {
   }
 
   async findByReference(reference: string): Promise<readonly Movement[]> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<MovementRow>(
-      `select ${MOVEMENT_COLUMNS} from movement where reference = $1 order by recorded_seq`,
-      [reference],
+      `select ${MOVEMENT_COLUMNS} from movement where company_id = $1 and reference = $2 ` +
+        'order by recorded_seq',
+      [company.value, reference],
     );
 
     return rows.map(movementFromRow);
   }
 
   async findByArticle(articleId: ArticleId, query: PageQuery): Promise<readonly Movement[]> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<MovementRow>(
-      `select ${MOVEMENT_COLUMNS} from movement where article_id = $1 ` +
-        'order by recorded_seq limit $2 offset $3',
-      [articleId.value, query.limit, query.offset],
+      `select ${MOVEMENT_COLUMNS} from movement where company_id = $1 and article_id = $2 ` +
+        'order by recorded_seq limit $3 offset $4',
+      [company.value, articleId.value, query.limit, query.offset],
     );
 
     return rows.map(movementFromRow);

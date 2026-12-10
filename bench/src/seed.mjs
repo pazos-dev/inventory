@@ -1,4 +1,4 @@
-import { applySchema } from './database.mjs';
+import { BENCH_COMPANY, applySchema } from './database.mjs';
 
 // La identidad de una existencia es (articulo, almacen, lote, ubicacion) con el indice unico
 // `nulls not distinct` de `stock`: el lote y la ubicacion nulos son valores, no ausencias. Para que
@@ -213,8 +213,8 @@ async function seedWarehouses(pool, warehouses) {
   }
 
   await pool.query(
-    'insert into warehouse (id, name) select * from unnest($1::text[], $2::text[])',
-    [ids, names],
+    'insert into warehouse (company_id, id, name) select $1, * from unnest($2::text[], $3::text[])',
+    [BENCH_COMPANY, ids, names],
   );
 
   // Las ubicaciones son tres por almacen: una fila por ubicacion alcanza y se lee mejor que un
@@ -222,8 +222,15 @@ async function seedWarehouses(pool, warehouses) {
   for (let warehouse = 1; warehouse <= warehouses; warehouse += 1) {
     for (const locationId of locationIdsOf(warehouse)) {
       await pool.query(
-        'insert into location (id, warehouse_id, segments, code) values ($1, $2, $3, $4)',
-        [locationId, warehouseIdOf(warehouse), ['BENCH', String(locationId.at(-1))], locationId],
+        'insert into location (company_id, id, warehouse_id, segments, code) ' +
+          'values ($1, $2, $3, $4, $5)',
+        [
+          BENCH_COMPANY,
+          locationId,
+          warehouseIdOf(warehouse),
+          ['BENCH', String(locationId.at(-1))],
+          locationId,
+        ],
       );
     }
   }
@@ -248,9 +255,9 @@ async function seedStock(pool, plan) {
     }
 
     await pool.query(
-      `insert into stock (article_id, warehouse_id, lot_id, location_id, quantity)
-       select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[])`,
-      [articles, warehouses, lots, locations, quantities],
+      `insert into stock (company_id, article_id, warehouse_id, lot_id, location_id, quantity)
+       select $1, * from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[])`,
+      [BENCH_COMPANY, articles, warehouses, lots, locations, quantities],
     );
   }
 }
@@ -373,13 +380,15 @@ function movementBatch(pool) {
     }
 
     await pool.query(
-      `insert into movement (id, article_id, reason, reference, destination_warehouse_id,
+      `insert into movement (company_id, id, article_id, reason, reference, destination_warehouse_id,
                              destination_lot_id, destination_location_id, quantity, occurred_at)
-       select id, article_id, 'purchase', $1, warehouse_id, lot_id, location_id, quantity, occurred_at
-         from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[],
-                     $8::timestamptz[])
+       select $1, id, article_id, 'purchase', $2, warehouse_id, lot_id, location_id, quantity,
+              occurred_at
+         from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[],
+                     $9::timestamptz[])
                 as rows (id, article_id, warehouse_id, lot_id, location_id, quantity, occurred_at)`,
       [
+        BENCH_COMPANY,
         SEEDED_REFERENCE,
         batch.ids,
         batch.articles,

@@ -48,21 +48,25 @@ function countingReader(reader, counter) {
  * cuota, es una operacion de mantenimiento que lee el historial entero, reemplaza la proyeccion y
  * termina. Por eso se mide sola y se reporta aparte, sin percentiles: una corrida por vez, con su
  * tiempo de pared, sus paginas y lo que aplico.
+ *
+ * Las dependencias salen de la fachada, que ya viene armada con la empresa del bench: la
+ * reconstruccion corre con el alcance normal del motor y no con una conexion de mantenimiento. Lo
+ * unico que agrega el bench es el contador sobre el lector que traen —contar adentro del motor seria
+ * cambiar el motor—.
  */
 export async function measureRebuild({ db, runs = REBUILD_RUNS }) {
   const counter = { calls: 0 };
-  const dependencies = {
-    movements: countingReader(db.movements.reader, counter),
-    stocks: db.stocks.repository,
-    unitOfWork: db.unitOfWork,
-  };
+  const dependencies = db.stockRebuildDependencies();
 
   const results = [];
 
   for (let run = 0; run < runs; run += 1) {
     const before = counter.calls;
     const started = process.hrtime.bigint();
-    const rebuilt = await StockRebuild.run(dependencies);
+    const rebuilt = await StockRebuild.run({
+      ...dependencies,
+      movements: countingReader(dependencies.movements, counter),
+    });
     const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
 
     results.push({
