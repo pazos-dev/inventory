@@ -147,3 +147,10 @@ base. Verificado: `pnpm check` en verde (core 413 casos, postgres 187, con base 
 con las suites de lo que el pedido no nombraba —movimientos, reservas y `levels`— da los mismos 77
 casos en el mismo estado antes y despues del cambio. Sin medir: el costo del viaje extra de la consulta
 exacta cuando la clave no tiene fila, que hoy es una `findMany` de una clave y nada mas.
+
+L10 — Correccion de la revision nativa sobre el corte de T3 (`R3-001`, no bloqueante): `byPair` y
+`exact` reconstruian el par despues del `await`, asi que un pedido que cambiara mientras la lectura de
+existencias estaba en vuelo podia pedir la fisica de un par y las reservas de otro. Ahora el par se
+arma una sola vez antes de la primera lectura, con dos casos que fallan contra el codigo anterior y
+pasan con el arreglo. Los otros dos hallazgos (`R2-001` el nombre de `findActiveFor`, `R2-002` los
+constantes del test) son cosmeticos y quedan anotados sin tocar.

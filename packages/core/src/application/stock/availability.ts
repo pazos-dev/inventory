@@ -89,9 +89,12 @@ export class AvailabilityQueries {
    * existencia que todavia no tiene fila responde fisica cero con lo comprometido intacto.
    */
   async exact(input: AvailabilityKeyInput, options?: ReservationReadOptions): Promise<StockLevels> {
+    // El par se arma una sola vez: el pedido de quien llama puede cambiar mientras la primera lectura
+    // esta en vuelo, y las dos tienen que hablar del mismo par.
     const key = keyOf(input);
+    const pair = pairOf(input);
     const physical = totalQuantity(await this.#stocks.findMany([key]));
-    const committed = await this.#reservations.findActiveFor([pairOf(input)], options);
+    const committed = await this.#reservations.findActiveFor([pair], options);
     const reserved = totalQuantity(committed.filter((one) => namesKey(one, key)));
 
     return { physical, reserved, available: availableLevel(physical, reserved) };
@@ -105,10 +108,10 @@ export class AvailabilityQueries {
    * responde aca.
    */
   async byPair(input: AvailabilityPairInput, options?: ReservationReadOptions): Promise<StockLevels> {
-    const physical = totalQuantity(await this.#stocks.findByPairs([pairOf(input)]));
-    const reserved = totalQuantity(
-      await this.#reservations.findActiveFor([pairOf(input)], options),
-    );
+    // Igual que en `exact`: una sola lectura del par para las dos consultas.
+    const pair = pairOf(input);
+    const physical = totalQuantity(await this.#stocks.findByPairs([pair]));
+    const reserved = totalQuantity(await this.#reservations.findActiveFor([pair], options));
 
     return { physical, reserved, available: availableLevel(physical, reserved) };
   }
