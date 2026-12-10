@@ -1,6 +1,7 @@
 import type {
   ArticleId,
   LocationId,
+  PageQuery,
   StockFilter,
   StockKey,
   StockPair,
@@ -21,6 +22,40 @@ type StockRow = {
 };
 
 const SELECT_STOCK = 'select article_id, warehouse_id, lot_id, location_id, quantity from stock';
+
+/**
+ * La terna que ordena la lectura y que el cursor continua: almacen, lote y ubicacion, con los nulos
+ * primero. La usan el `order by` y la comparacion de filas del cursor, asi que las dos dicen lo mismo.
+ *
+ * `coalesce(..., '')` y no una comparacion de filas sobre las columnas: la comparacion de filas
+ * devuelve desconocido en cuanto una columna es nula, asi que `(warehouse_id, lot_id, location_id) >
+ * (…, null, …)` dejaria afuera justo la existencia sin lote o sin ubicar. El sentinelo no puede
+ * coincidir con una identidad legal —`LotId` y `LocationId` recortan y rechazan el texto vacio— y,
+ * siendo el texto vacio el prefijo de todo texto no vacio, ordena antes que cualquier id: el nulo
+ * queda primero sin mover ninguna fila de lugar.
+ */
+const STOCK_ORDER = "warehouse_id, coalesce(lot_id, ''), coalesce(location_id, '')";
+
+/**
+ * Un cursor que no existe no puede responder una pagina vacia: el que recorre las existencias del
+ * articulo leeria ese vacio como el final y se quedaria con media lista, sin ninguna senal de que le
+ * falta el resto. Fallar es la unica respuesta que no pierde filas, y el nombre deja reconocerla.
+ */
+export class UnknownStockCursorError extends Error {
+  readonly cursor: StockKey;
+
+  constructor(cursor: StockKey) {
+    super(
+      `there is no stock for article ${cursor.articleId.value}, ` +
+        `warehouse ${cursor.warehouseId.value}, lot ${cursor.lotId?.value ?? 'none'} ` +
+        `and location ${cursor.locationId?.value ?? 'none'}: ` +
+        'the reading cannot continue from it',
+    );
+
+    this.name = 'UnknownStockCursorError';
+    this.cursor = cursor;
+  }
+}
 
 /** Rehidrata la existencia con el constructor del dominio: el lote y la ubicacion nulos son valores. */
 function toStock(row: StockRow): Stock {
@@ -113,24 +148,132 @@ export class PgStockReader implements StockReader {
     return rows.map(toStock);
   }
 
-  async findByArticle(articleId: ArticleId, filter?: StockFilter): Promise<readonly Stock[]> {
+  /**
+   * La pagina que pide el que lista: `limit` filas en el orden del contrato, saltando `offset`.
+   *
+   * Lleva el mismo `order by` que la lectura por cursor por la misma razon que lleva el suyo: es lo
+   * que hace que las dos den el mismo recorrido. La que se sirve del indice como rango es la de cursor;
+   * aca el `offset` recorre las filas salteadas antes de devolver la pagina.
+   */
+  async findByArticle(
+    articleId: ArticleId,
+    query: PageQuery,
+    filter?: StockFilter,
+  ): Promise<readonly Stock[]> {
+    const scope = this.#articleScope(articleId, filter);
+    const at = scope.values.length;
+
+    const { rows } = await this.session.query<StockRow>(
+      `${SELECT_STOCK} where ${scope.where} order by ${STOCK_ORDER} ` +
+        `limit $${at + 1} offset $${at + 2}`,
+      [...scope.values, query.limit, query.offset],
+    );
+
+    return rows.map(toStock);
+  }
+
+  /**
+   * Una sola pasada de rango sobre `stock_article_keyset`: el cursor arranca el tramo y la pagina no
+   * recorre las filas ya devueltas.
+   */
+  async findByArticleAfter(
+    articleId: ArticleId,
+    after: StockKey | null,
+    limit: number,
+    filter?: StockFilter,
+  ): Promise<readonly Stock[]> {
+    const scope = this.#articleScope(articleId, filter);
+
+    if (after === null) {
+      const { rows } = await this.session.query<StockRow>(
+        `${SELECT_STOCK} where ${scope.where} order by ${STOCK_ORDER} ` +
+          `limit $${scope.values.length + 1}`,
+        [...scope.values, limit],
+      );
+
+      return rows.map(toStock);
+    }
+
+    // El cursor es una clave de este articulo. El rango de abajo compara almacen, lote y ubicacion,
+    // asi que la clave de otro articulo —un valor legal en esta tabla— pasaria como posicion y la
+    // pagina arrancaria en el medio del articulo pedido. Se descarta antes de consultar.
+    if (!after.articleId.equals(articleId)) {
+      throw new UnknownStockCursorError(after);
+    }
+
+    // La existencia se comprueba siempre, no solo cuando la pagina vuelve vacia: la comparacion por
+    // valor de fila no distingue un cursor que no existe de uno que ordena antes de las filas que
+    // quedan, y en ese caso la consulta devuelve filas y el cursor invalido pasaria como posicion.
+    await this.#requireCursor(articleId, after, filter);
+
+    // La comparacion de filas es lo que hace la pagina un rango: los tres terminos son las ultimas
+    // tres columnas del indice, en el mismo orden. Primero el tramo que va despues del cursor.
+    const at = scope.values.length;
+    const { rows } = await this.session.query<StockRow>(
+      `${SELECT_STOCK} where ${scope.where} ` +
+        `and (${STOCK_ORDER}) > ($${at + 1}, $${at + 2}, $${at + 3}) ` +
+        `order by ${STOCK_ORDER} limit $${at + 4}`,
+      [
+        ...scope.values,
+        after.warehouseId.value,
+        after.lotId?.value ?? '',
+        after.locationId?.value ?? '',
+        limit,
+      ],
+    );
+
+    return rows.map(toStock);
+  }
+
+  /** Las condiciones que acotan la lectura: empresa, articulo y los filtros, numeradas desde uno. */
+  #articleScope(
+    articleId: ArticleId,
+    filter: StockFilter | undefined,
+  ): { where: string; values: readonly unknown[] } {
     const company = this.session.requireCompany();
     const values: unknown[] = [company.value, articleId.value];
-    let sql = `${SELECT_STOCK} where company_id = $1 and article_id = $2`;
+    let where = 'company_id = $1 and article_id = $2';
 
     if (filter?.warehouseId !== undefined) {
       values.push(filter.warehouseId.value);
-      sql += ` and warehouse_id = $${values.length}`;
+      where += ` and warehouse_id = $${values.length}`;
     }
 
     if (filter?.locationId !== undefined) {
       values.push(filter.locationId.value);
-      sql += ` and location_id = $${values.length}`;
+      where += ` and location_id = $${values.length}`;
     }
 
-    const { rows } = await this.session.query<StockRow>(sql, values);
+    return { where, values };
+  }
 
-    return rows.map(toStock);
+  /**
+   * La comprobacion usa el mismo alcance que la pagina —empresa, articulo y filtros—, asi que un
+   * cursor que el filtro deja afuera tampoco esta en esta secuencia y falla igual.
+   */
+  async #requireCursor(
+    articleId: ArticleId,
+    after: StockKey,
+    filter: StockFilter | undefined,
+  ): Promise<void> {
+    const { where, values } = this.#articleScope(articleId, filter);
+    const at = values.length;
+
+    const { rowCount } = await this.session.query(
+      `select 1 from stock where ${where} and warehouse_id = $${at + 1} ` +
+        `and lot_id is not distinct from $${at + 2} ` +
+        `and location_id is not distinct from $${at + 3}`,
+      [
+        ...values,
+        after.warehouseId.value,
+        after.lotId?.value ?? null,
+        after.locationId?.value ?? null,
+      ],
+    );
+
+    if (rowCount === 0) {
+      throw new UnknownStockCursorError(after);
+    }
   }
 
   async findByLocation(locationId: LocationId): Promise<readonly Stock[]> {

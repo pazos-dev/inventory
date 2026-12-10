@@ -70,7 +70,7 @@ test('the stock upsert keeps one row for an identity whose lot is null', async (
 
   // El upsert nombro el indice `nulls not distinct`: dos filas con lote nulo colisionan, asi que la
   // identidad sigue siendo una y el lote guardado sigue siendo nulo.
-  const found = await repository.findByArticle(article);
+  const found = await repository.findByArticle(article, { limit: 10, offset: 0 });
 
   assert.equal(found.length, 1);
   assert.equal(found[0]?.lotId, null);
@@ -92,7 +92,7 @@ test('replaceAll runs inside the transaction the caller opened', async () => {
   );
 
   // El borrado de `replaceAll` no commiteo solo: la existencia que estaba sigue ahi y la nueva no entro.
-  const found = await repository.findByArticle(article);
+  const found = await repository.findByArticle(article, { limit: 10, offset: 0 });
 
   assert.equal(found.length, 1);
   assert.equal(found[0]?.lotId?.value, 'LOT-1');
@@ -108,7 +108,7 @@ test('saveMany writes one row when the batch repeats an identity', async () => {
   // vez y la cantidad que queda es la ultima, que es lo mismo que dejaria escribirlas en orden.
   await repository.saveMany([stock(null, 5), stock('LOT-1', 7), stock(null, 9)]);
 
-  const found = await repository.findByArticle(article);
+  const found = await repository.findByArticle(article, { limit: 10, offset: 0 });
   const byLot = found.map((each) => [each.lotId?.value ?? null, each.quantity.value]);
 
   assert.deepEqual(byLot.sort(), [
@@ -182,10 +182,10 @@ test('a rebuild window cannot lose a movement its snapshot never saw', async () 
       // La reconstruccion lee el historial y de ahi escribe la proyeccion. Un movimiento que commitea
       // en el medio queda en el historial y no en la existencia: ambas dejan de decir lo mismo y no
       // hay forma de notarlo despues.
-      await stocks.findByArticle(article);
+      await stocks.findByArticle(article, { limit: 10, offset: 0 });
 
       registered = otherUnitOfWork.run(async () => {
-        const current = await otherStocks.findByArticle(article);
+        const current = await otherStocks.findByArticle(article, { limit: 10, offset: 0 });
         const total = current.reduce((sum, each) => sum + each.quantity.value, 0);
         await otherMovements.insert(inbound('MOV-2', 5));
         await otherStocks.saveMany([storedAt('LOC-1', total + 5)]);
@@ -202,7 +202,7 @@ test('a rebuild window cannot lose a movement its snapshot never saw', async () 
 
   await registered;
 
-  const found = await stocks.findByArticle(article);
+  const found = await stocks.findByArticle(article, { limit: 10, offset: 0 });
   const total = found.reduce((sum, each) => sum + each.quantity.value, 0);
 
   // El historial tiene una entrada de uno y otra de cinco: la existencia no puede decir otra cosa.
@@ -226,7 +226,7 @@ test('a movement the rebuild never read survives when it lands on another identi
   let registered;
   await unitOfWork.run(
     async () => {
-      await stocks.findByArticle(article);
+      await stocks.findByArticle(article, { limit: 10, offset: 0 });
 
       // Este movimiento cae en una identidad que ni siquiera existia en la foto: el borrado del
       // rebuild no la ve y el `insert` no choca con ella.
@@ -246,7 +246,7 @@ test('a movement the rebuild never read survives when it lands on another identi
 
   await registered;
 
-  const found = await stocks.findByArticle(article);
+  const found = await stocks.findByArticle(article, { limit: 10, offset: 0 });
   const total = found.reduce((sum, each) => sum + each.quantity.value, 0);
 
   assert.equal(total, 6);
@@ -263,7 +263,7 @@ test('saveMany writes a batch larger than one statement can bind', async () => {
 
   await repository.saveMany(batch);
 
-  assert.equal((await repository.findByArticle(article)).length, batch.length);
+  assert.equal((await repository.findByArticle(article, { limit: batch.length, offset: 0 })).length, batch.length);
 });
 
 test('an exclusive window waits for the write in flight and then reads it', async () => {

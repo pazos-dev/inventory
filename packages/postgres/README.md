@@ -195,14 +195,16 @@ caso, dejan las tablas vacías con
 
 ### Los índices
 
-Trece índices explícitos, ninguno por si acaso: cada uno sirve a una consulta del adaptador o al
+Quince índices explícitos, ninguno por si acaso: cada uno sirve a una consulta del adaptador o al
 chequeo de una clave foránea en un `delete`.
 
 | Índice | Lo que lo pide |
 | --- | --- |
+| `location_warehouse_id` `(company_id, warehouse_id, id)` | las dos lecturas del listado: filtra por empresa y almacén y ordena por id, y `LocationReader.listByWarehouseAfter` lo recorre como rango desde el cursor |
 | `movement_article` `(article_id, recorded_seq)` | `MovementReader.findByArticle`: filtra por artículo y pagina en orden de registro |
 | `movement_reference` `(reference)` | `MovementReader.findByReference` |
 | `movement_origin_warehouse` · `movement_destination_warehouse` · `movement_origin_location` · `movement_destination_location` | el chequeo de la clave foránea que dispara `WarehouseWriter.delete` / `LocationWriter.delete` |
+| `stock_article_keyset` `(company_id, article_id, warehouse_id, coalesce(lot_id, ''), coalesce(location_id, ''))` | `StockReader.findByArticleAfter`: filtra por artículo y pagina en orden de almacén, lote y ubicación con los nulos primero, desde el cursor |
 | `stock_warehouse` `(warehouse_id)` | `StockReader.existsInWarehouse` y el mismo chequeo en `delete from warehouse` |
 | `stock_location` `(location_id) where location_id is not null` | `StockReader.findByLocation` y el chequeo en `delete from location` |
 | `stock_minimum_warehouse` `(warehouse_id)` | el chequeo de la clave foránea: el almacén va segundo en la clave primaria |
@@ -210,11 +212,19 @@ chequeo de una clave foránea en un `delete`.
 | `reservation_reference` `(reference)` | `ReservationReader.findByReference` |
 | `reservation_warehouse` · `reservation_location` | el chequeo de la clave foránea; el índice del par activo no sirve porque el almacén va segundo y no filtra por estado |
 
-No hay índices que repitan las columnas iniciales de otro: el único de `stock`
-`(article_id, warehouse_id, lot_id, location_id)` sirve a `findMany`, `findByPairs` y `findByArticle`,
-y el único de `location` `(warehouse_id, code)` sirve a `listByWarehouse` y al chequeo de su clave
-foránea, así que no llevan índice propio. El orden de `MovementReader.list` y el rango de
+No hay índices que repitan las columnas iniciales de otro sin agregar algo: el único de `stock`
+`(company_id, article_id, warehouse_id, lot_id, location_id)` sirve a `findMany` y `findByPairs`, y
+`stock_article_keyset` repite su empresa, su artículo y su almacén —los tres son igualdad— pero agrega
+la terna ordenada que el único no tiene: la lectura por cursor pagina con los nulos primero y sobre
+`coalesce`, que es otro orden. El único de `location` `(warehouse_id, code)` sí sirve al chequeo de
+su clave foránea, pero no al listado, que ordena por `id`: por eso `location` lleva
+`(warehouse_id, id)` y no uno por `warehouse_id` solo. El orden de `MovementReader.list` y el rango de
 `MovementReader.listAfter` salen del único de `recorded_seq`.
+
+Los dos índices nuevos sirven a la lectura **por cursor**, y sólo a ella como rango: el `order by` de
+la lectura por `offset` sale del mismo índice, pero `limit $n offset $m` obliga a recorrer las `m`
+filas salteadas antes de devolver la página. El `offset` es la otra lectura, la que pide una pantalla,
+no un atajo de la de cursor.
 
 Servirse de ese único no es automático: `findMany` tuvo que ganarse el predicado guía. Con la
 comparación sólo adentro del `exists`, `is not distinct from` no puede ser condición de índice, el
@@ -358,9 +368,9 @@ la excepción que no toca la base: comprueba el corte de `schema/` y el lector q
 | Puerto | Tabla | Lo que el adaptador no puede perder |
 | --- | --- | --- |
 | `WarehouseReader` · `WarehouseWriter` | `warehouse` | `insert` responde `idTaken` con la fila guardada, no con la intentada; `delete` responde si borró. |
-| `LocationReader` · `LocationWriter` · `LocationDirectory` | `location` | El almacén de una ubicación no se muda: `update` solo toca segmentos y el código derivado. `existsIn` es falso si el par no coincide. |
+| `LocationReader` · `LocationWriter` · `LocationDirectory` | `location` | El almacén de una ubicación no se muda: `update` solo toca segmentos y el código derivado. `listByWarehouse` pagina por `limit`/`offset` y `listByWarehouseAfter` por keyset, las dos en orden de `id` —el mismo, para que den el mismo recorrido—; en la de cursor un cursor que no existe falla con `UnknownLocationCursorError` en vez de responder una página vacía. `existsIn` es falso si el par no coincide. |
 | `MovementReader` · `MovementWriter` | `movement` | `list` y `listAfter` en orden de `recorded_seq`, el segundo como rango desde el cursor, así que la página no se pasea por el índice; `findByArticle` estable entre páginas; la repetición no pisa el hecho guardado. |
-| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
+| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `findByArticle` pagina por `limit`/`offset` y `findByArticleAfter` por keyset, las dos en orden de almacén, lote y ubicación con los nulos primero —el mismo, para que den el mismo recorrido—, y en la de cursor un cursor que no existe falla con `UnknownStockCursorError` en vez de responder una página vacía; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`; `updateStatus` responde si el id existe, no si cambió. |
 | `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y `exclusive`, y deja el trabajo adentro; una anidada se une a la de afuera. |
@@ -376,6 +386,44 @@ con media historia sin enterarse, así que el lector comprueba la existencia só
 vuelve vacía y falla con `UnknownMovementCursorError` —una lectura por clave primaria, una vez, y el
 nombre del error deja reconocerlo—. Con el historial vacío la página también vuelve vacía, pero ahí el
 cursor es `null` y no hay nada que comprobar.
+
+**El listado de ubicaciones tiene dos formas, y la de cursor es un rango.**
+`listByWarehouseAfter` pagina con `where company_id = $1 and warehouse_id = $2 and id > (select id
+from location where company_id = $1 and warehouse_id = $2 and id = $3) order by id limit $4`: el
+cursor se traduce por clave primaria a su posición en `location_warehouse_id` y la página es el tramo
+siguiente del índice. `listByWarehouse` es la otra, `order by id limit $3 offset $4`: el orden sale
+del mismo índice, pero lo que cuesta no es el filtro por almacén sino el `offset`, que recorre las
+filas ya leídas sólo para descartarlas. Las dos ordenan por `id`, y por eso dan el mismo recorrido
+sobre una tabla quieta: la suite de contrato lo exige con un caso que camina con el cursor,
+concatena las páginas por `offset` y las compara contra la lectura de una vez. **Un cursor que no
+existe no devuelve una página vacía**: el subselect resuelve a `NULL`, no habría filas y el que
+recorre el listado leería ese vacío como el final, así que —igual que `listAfter`— el lector comprueba
+la existencia sólo cuando la página vuelve vacía y falla con `UnknownLocationCursorError`; con el
+almacén sin ubicaciones la página también vuelve vacía, pero ahí el cursor es `null` y no hay nada que
+comprobar. Un cursor de otro almacén de la misma empresa tampoco existe para esa lista, porque el
+subselect lo busca con el almacén: también falla.
+
+**La lectura de existencias por artículo tiene las dos formas, y la de cursor es un rango.**
+`findByArticleAfter` pagina con `where company_id = $1 and article_id = $2 and (warehouse_id,
+coalesce(lot_id, ''), coalesce(location_id, '')) > ($3, $4, $5) order by warehouse_id,
+coalesce(lot_id, ''), coalesce(location_id, '') limit $6`: los tres términos del cursor son las tres
+últimas columnas de `stock_article_keyset`, así que la página es el tramo siguiente del índice en vez
+de un recorrido del artículo entero en cada viaje. `findByArticle` es la otra forma, la misma
+sentencia con `limit $n offset $m`: comparte el `order by` —el mismo índice le da el orden— pero el
+`offset` recorre las filas salteadas antes de devolver la página. Las dos dan el mismo recorrido sobre
+una tabla quieta, y la suite de contrato lo exige con un caso que camina con el cursor, concatena las
+páginas por `offset` y las compara contra la lectura de una vez. En la de cursor la comparación no
+puede ser sobre las columnas: una comparación de filas con un `NULL` adentro devuelve desconocido, y
+`(warehouse_id, lot_id, location_id) > (…, null, …)` dejaría afuera justo la existencia sin lote o sin
+ubicar. El centinela es el texto vacío: no
+puede coincidir con una identidad legal —`LotId` y `LocationId` recortan y rechazan el texto en
+blanco— y, al ser el prefijo de todo texto no vacío, ordena antes que cualquier id, así que el nulo
+queda primero sin mover ninguna fila de lugar. **Un cursor que no existe no devuelve una página
+vacía**: se comprueba la identidad completa sólo cuando la página vuelve vacía y falla con
+`UnknownStockCursorError`; con el artículo sin existencias la página también vuelve vacía, pero ahí
+el cursor es `null` y no hay nada que comprobar. La comprobación usa el mismo alcance que la página
+—empresa, artículo y filtros—, así que un cursor que el filtro deja afuera tampoco está en esa
+secuencia y falla igual.
 
 ## Límites conocidos
 

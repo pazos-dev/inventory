@@ -271,7 +271,7 @@ test('a registration in flight of the company delays its rebuild and lands in th
   }
 
   const [recorded, result] = await Promise.all([registration, rebuilding]);
-  const projected = await alfa.stocks.reader.findByArticle(pair.articleId);
+  const projected = await alfa.stocks.reader.findByArticle(pair.articleId, { limit: 10, offset: 0 });
 
   assert.equal(waited, true, 'the window has to wait for a registration of its own company');
   assert.equal(recorded.status, 'recorded');

@@ -430,13 +430,13 @@ historial que ya existe, así que tampoco la edita a mano.
 | `ArticleCatalog` | `describe(articleId)`: único punto por donde el core pregunta por el artículo. Una sola consulta responde `ArticleDescription = { exists, lotPolicy }`: si existe y si se sigue por lote. El catálogo es otro proyecto, así que el inventario no pide nada más. |
 | `MovementReader` | `findById(id)`, `list(query)`, `listAfter(after, limit)`, `findByReference(reference)` y `findByArticle(articleId, query)`. Estrategia de lectura del historial: `list` y `listAfter` devuelven movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. **El adaptador tiene que persistir una secuencia de registro monótona** —una columna que solo crece al insertar— y ordenar por ella: sin ese dato el orden de registro no se puede reconstruir. Las dos lecturas existen porque no son la misma: `list` pagina por `offset` para una pantalla, y `listAfter` pagina por **keyset** desde un cursor —`null` arranca en el más viejo— para recorrer el historial entero, que es lo que hace la reconstrucción; con `offset` cada viaje recorre el índice desde el principio para descartar lo salteado, y con el cursor la página es un rango, igual de barata al final que al principio. Un cursor que no existe no responde una página vacía —eso cortaría el historial en silencio—: el adaptador falla. `findByReference` devuelve **todos** los movimientos de esa referencia, en cualquier motivo y sin orden garantizado; la referencia llega recortada y no vacía, porque el caso de uso la construye antes del puerto. `findByArticle` devuelve hasta `limit` movimientos del artículo saltando `offset`, en un orden estable entre llamadas para que dos páginas consecutivas compongan la misma secuencia que una sola, y el caso de uso pide `limit + 1` para responder `hasMore`. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
-| `StockReader` | `findMany(keys)`, `findByPairs(pairs)`, `findByArticle(articleId, filter?)`, `findByLocation(locationId)` y `existsInWarehouse(warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByPairs` lee varias parejas `StockPair = articleId + warehouseId` en **una sola** llamada, de cualquier lote y ubicación, porque un movimiento toca varios pares y no paga un viaje por cada uno, y sin pares responde `[]`; `findByArticle` devuelve las existencias del artículo, una por lote y ubicación, sin orden garantizado y `[]` cuando no hay ninguna, con `StockFilter = { warehouseId?, locationId? }`: cada filtro acota la respuesta y los dos juntos acotan más, sin ninguno es el artículo entero; `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna; `existsInWarehouse` responde si el almacén guarda alguna existencia, sea cual sea el artículo, el lote o la ubicación, porque quien borra el almacén no sabe qué artículos lo ocupan. |
+| `StockReader` | `findMany(keys)`, `findByPairs(pairs)`, `findByArticle(articleId, query, filter?)`, `findByArticleAfter(articleId, after, limit, filter?)`, `findByLocation(locationId)` y `existsInWarehouse(warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByPairs` lee varias parejas `StockPair = articleId + warehouseId` en **una sola** llamada, de cualquier lote y ubicación, porque un movimiento toca varios pares y no paga un viaje por cada uno, y sin pares responde `[]`; la lectura por artículo ofrece **las dos formas de paginar**, porque no prometen lo mismo: `findByArticle(articleId, query, filter?)` devuelve hasta `limit` existencias saltando `offset`, que es lo que pide una pantalla, y `findByArticleAfter(articleId, after, limit, filter?)` pagina **por keyset** desde un cursor `after` que es la `StockKey` de la última fila devuelta (`null` arranca en la primera). Las dos comparten un orden que es parte del contrato —**`warehouseId`, después `lotId` con los nulos primero, después `locationId` con los nulos primero**— y es lo que hace que concatenar las páginas por `offset` y caminar con el cursor den la misma secuencia que leer el artículo de una vez, y el contrato lo exige con un caso; el orden es total porque la clave de una existencia es el artículo, el almacén, el lote y la ubicación, y `null` es un valor del orden —la existencia sin lote va antes que todas las que lo tienen— y no una ausencia. Una fila insertada antes del punto repetiría o saltearía una fila con `offset`, y con cursor no: por eso son dos métodos y no uno con la entrada unida, que escondería esa diferencia. `StockFilter = { warehouseId?, locationId? }` acota las dos, sin ninguno es el artículo entero, y una página vacía es el final en las dos; el cursor continúa dentro de lo acotado, un cursor que no existe no responde una página vacía —eso cortaría la lectura en silencio— y el adaptador falla. En las dos el caso de uso pide `limit + 1` para responder `hasMore`. `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna; `existsInWarehouse` responde si el almacén guarda alguna existencia, sea cual sea el artículo, el lote o la ubicación, porque quien borra el almacén no sabe qué artículos lo ocupan. |
 | `StockRepository` | `lockByPairs(pairs)`, `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. `lockByPairs` toma el bloqueo de esos pares `StockPair` hasta el final de la transacción, **exista o no** la existencia que hoy los ocupa —el bloqueo de fila no bloquea nada para la identidad que todavía no está—, y es lo que impide que dos registros del mismo par lean la misma base y el segundo pise el efecto del primero; un adaptador que no puede bloquear rechaza el pedido en vez de cumplirlo a medias. La escritura va en lote porque un movimiento toca varias existencias; `saveMany` escribe lo que recibe y deja el resto, `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— y es lo que usa la reconstrucción; quien solo consulta recibe el lector y no puede escribir. |
 | `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
 | `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
 | `WarehouseWriter` | `insert(warehouse)`, `update(warehouse)` y `delete(id)`. Estrategia de escritura sin lectura previa: `insert` responde `inserted` o `idTaken` con el almacén guardado, `update` responde si el almacén **existe** —repetir los mismos datos sigue siendo una escritura, no una ausencia— y `delete` si borró algo. |
-| `LocationReader` | `findById(id)`, `listByWarehouse(warehouseId, query)` y `existsInWarehouse(warehouseId)`. Lectura de ubicaciones **por almacén**, que es el único ámbito donde existen: devuelve hasta `limit` ubicaciones en un orden estable y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. `existsInWarehouse` responde si el almacén tiene alguna ubicación: es la pregunta del borrado del almacén, que no puede verlas desde su puerto de escritura. |
+| `LocationReader` | `findById(id)`, `listByWarehouse(warehouseId, query)`, `listByWarehouseAfter(warehouseId, after, limit)` y `existsInWarehouse(warehouseId)`. Lectura de ubicaciones **por almacén**, que es el único ámbito donde existen, y ofrece **las dos formas de paginar** porque no prometen lo mismo: `listByWarehouse(warehouseId, query)` devuelve hasta `limit` ubicaciones saltando `offset`, que es lo que pide una pantalla, y `listByWarehouseAfter(warehouseId, after, limit)` pagina por **keyset** desde un cursor `after` que es la última ubicación devuelta (`null` arranca en la primera). Las dos ordenan **por `id`** y el orden es parte del contrato: es lo que hace que concatenar las páginas por `offset` y caminar con el cursor den la misma secuencia que leer el almacén de una vez, y el contrato lo exige con un caso; sin ese orden serían dos listas distintas. Las dos existen porque una fila insertada antes del punto repetiría o saltearía una fila con `offset`, y con cursor no. Con el cursor la página se traduce por clave primaria a su posición y es un tramo del índice, igual de barata al principio que al final; con `offset` cada viaje recorre desde la primera fila del almacén para descartar lo salteado. En las dos el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador, y un `offset` más allá del final es una página vacía. Un cursor que no existe no responde una página vacía —eso cortaría el listado en silencio—: el adaptador falla, y el almacén sin ubicaciones con cursor `null` sigue siendo una página vacía de verdad. `existsInWarehouse` responde si el almacén tiene alguna ubicación: es la pregunta del borrado del almacén, que no puede verlas desde su puerto de escritura. |
 | `LocationWriter` | `insert(location)`, `update(location)` y `delete(id)`, con los mismos significados que el almacén: `insert` responde `inserted` o `idTaken` con la ubicación guardada, `update` si la ubicación **existe** —repetir los mismos datos sigue siendo una escritura— y `delete` si borró algo. |
 | `LocationDirectory` | `existsIn(warehouseId, locationId)`. La única pregunta que el registro del movimiento necesita del directorio de ubicaciones: si esa ubicación pertenece a ese almacén. Va **fuera** de la transacción porque la tabla de ubicaciones es de otro módulo, y una ubicación de otro almacén es, para este puerto, una ubicación que no está. |
 | `ReservationReader` | `findById(id)`, `findActiveFor(pairs)` y `findByReference(reference)`. Lectura de reservas: `findActiveFor` devuelve **solo las activas** de esos pares `StockPair`, de cualquier lote, ubicación y referencia, en **una sola** llamada, porque las consumidas, liberadas y vencidas ya no comprometen existencia; `findByReference` devuelve **todas** las reservas de esa referencia, en cualquier estado y sin orden garantizado. |
@@ -563,14 +563,30 @@ no puede escribir ni por accidente.
 | Operación | Firma | Peticiones | Resultado |
 | --- | --- | --- | --- |
 | `StockQueries.get` | `(reader, { articleId, warehouseId, lotId?, locationId? })` | 1 (`findMany`) | La existencia de ese lote y esa ubicación, o `null` si no existe. |
-| `StockQueries.list` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | Las existencias del artículo, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, con ubicación solo las de esa ubicación y con los dos solo las que cumplen las dos cosas; sin filtros, las de todos sus almacenes. |
-| `StockQueries.total` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticle`) | La suma de las cantidades que devuelve `list`; sin existencias, `0`. Es una derivación de `list`, no un camino de consulta propio: `total` hace **su** lectura y suma esos mismos lotes. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
+| `StockQueries.list` | `(reader, { articleId, warehouseId?, locationId? }, query)` | 1 (`findByArticle`) | Una página de las existencias del artículo por `limit`/`offset`, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, con ubicación solo las de esa ubicación y con los dos solo las que cumplen las dos cosas; sin filtros, las de todos sus almacenes. `query` es `{ limit, offset }` y el caso de uso pide `limit + 1` y recorta para responder `hasMore`, como el resto de los listados. La página y el salto se validan antes del puerto, y un `offset` más allá del final es una página vacía. |
+| `StockQueries.listAfter` | `(reader, { articleId, warehouseId?, locationId? }, after, limit)` | 1 (`findByArticleAfter`) | La misma página, pero desde el cursor: `after` es `{ warehouseId, lotId?, locationId? }` —la clave de la última fila devuelta— o `null` para arrancar en la primera, y `limit` son las filas pedidas, con la misma sonda de `limit + 1` para `hasMore`. Es la lectura que camina el artículo entero sin volver a recorrer lo ya leído, y la que usa `total`. Los ids del cursor se validan antes del puerto. |
+| `StockQueries.total` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticleAfter`) o más | La suma de las cantidades de las existencias del artículo, recorriendo sus páginas con el cursor hasta la última: sin existencias, `0`. Es una derivación de las dos lecturas, no un camino de consulta propio, y la página del recorrido es la del flujo (`MAX_STREAM_LIMIT`) y no la de un listado, porque acá no pagina una pantalla sino una suma que necesita el artículo entero. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
 | `StockQueries.levels` | `(stocks, reservations, { articleId, warehouseId })` | 1 (`findByPairs`) y 1 (`findActiveFor`) | Los tres niveles del par: `physical`, `reserved` y `available`. |
 
 ```ts
-const everyWarehouse = await StockQueries.list(reader, { articleId: 'ART-1' });
-const inWarehouse = await StockQueries.list(reader, { articleId: 'ART-1', warehouseId: 'WH-1' });
-const inLocation = await StockQueries.list(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
+// La pantalla pide una página: `limit`/`offset`.
+const page = await StockQueries.list(
+  reader,
+  { articleId: 'ART-1', warehouseId: 'WH-1' },
+  { limit: 20, offset: 0 },
+);
+// El que recorre el artículo entero sigue con el cursor, sin volver a recorrer lo leído.
+const last = page.items[page.items.length - 1];
+const nextPage = await StockQueries.listAfter(
+  reader,
+  { articleId: 'ART-1', warehouseId: 'WH-1' },
+  {
+    warehouseId: last.warehouseId.value,
+    lotId: last.lotId?.value ?? null,
+    locationId: last.locationId?.value ?? null,
+  },
+  20,
+);
 const total = await StockQueries.total(reader, { articleId: 'ART-1', locationId: 'LOC-1' });
 const { physical, reserved, available } = await StockQueries.levels(stocks, reservations, {
   articleId: 'ART-1',
@@ -585,16 +601,26 @@ o ubicación— sí falla como error de dominio, antes de tocar el puerto. `lotI
 ausentes o `null` son la existencia **sin** lote y **sin ubicar**, la misma identidad, no una
 consulta distinta.
 
-**El listado no promete orden.** `list` devuelve todo lo que hay de ese artículo —las existencias de
-cada lote y cada ubicación, la que no tiene lote y la que no está ubicada incluidas— sin ordenar, sin
-paginar y sin garantizar ninguna secuencia; `warehouseId` y `locationId` acotan cada uno por su lado
-y los dos juntos acotan más, y sin ninguno recorre todos los almacenes del artículo. Si hace falta un
-orden o una página, es otra operación con un puerto que lo declare.
+**El listado declara su orden y pagina de las dos formas.** `list` devuelve una página por
+`limit`/`offset` y `listAfter` la misma página desde el cursor: las dos, una por lote y ubicación, la
+que no tiene lote y la que no está ubicada incluidas, en el orden del puerto —almacén, después lote
+con los nulos primero, después ubicación con los nulos primero—. El orden es lo que hace que las dos
+den el mismo recorrido: concatenar las páginas por `offset` y caminar con el cursor componen la misma
+secuencia que leer el artículo de una vez, y el contrato lo exige con un caso. Las dos existen porque
+no prometen lo mismo: con `offset` una fila insertada antes del punto repetiría o saltearía una fila,
+y con cursor no; un solo método con la entrada unida escondería esa diferencia. `warehouseId` y
+`locationId` acotan cada uno por su lado y los dos juntos acotan más, y sin ninguno recorre todos los
+almacenes del artículo; el cursor continúa dentro de lo acotado, con el mismo orden. Una página vacía
+es el final en las dos, un `offset` más allá del final también, y un cursor que no existe falla en vez
+de responderla.
 
-**El total sale del listado.** `total` suma las cantidades de las existencias que `list` devuelve,
-con una sola lectura del lector y sin camino de consulta propio: el total de un artículo, un almacén
-o una ubicación sin existencias es `0`, y no puede decir algo distinto que el listado porque son las
-mismas existencias.
+**El total sale del listado.** `total` suma las cantidades de las existencias que devuelven las dos
+lecturas del artículo, caminando con el cursor y sin camino de consulta propio: el total de un
+artículo, un almacén o una ubicación sin existencias es `0`, y no puede decir algo distinto que el
+listado porque son las mismas existencias, en el mismo orden. Camina con el cursor y no con `offset`
+porque quien suma lee el artículo entero: con `offset` cada viaje recorrería desde la primera fila
+para descartar lo ya sumado. La página de ese recorrido es la del flujo y no la de un listado: quien
+suma necesita el artículo entero, y pedirlo de a cien sería un viaje por cada cien existencias.
 
 **Los tres niveles de un par.** `StockQueries.levels` responde un `StockLevels`
 —`{ physical, reserved, available }`, los tres `Quantity`— de un par artículo + almacén con **una
@@ -731,8 +757,13 @@ transacción—, no del caso de uso.
 
 - **Alta, búsqueda y edición del artículo**: son del motor de catálogo. El inventario recibe la
   referencia ya creada y no opina sobre su código ni sobre su nombre.
-- **Paginación por cursor**: los listados usan `limit`/`offset`. Si el volumen lo pide, el puerto
-  cambia de contrato, no el caso de uso.
+- **Paginación por cursor donde falta**: los movimientos (`listAfter`), el listado de ubicaciones
+  (`listByWarehouseAfter`) y las existencias por artículo (`findByArticleAfter`) ya paginan por
+  keyset; los almacenes siguen con `limit`/`offset` y `MovementReader.findByArticle` también. Las
+  ubicaciones y las existencias por artículo conservan además su lectura por `offset`, que es otra
+  lectura y no un alias: las dos dan el mismo recorrido sobre una tabla quieta y el contrato lo exige,
+  pero una fila insertada antes del punto se repite o se saltea con `offset` y no con cursor. Cambiar
+  de contrato es del puerto, no del caso de uso.
 - **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
 - **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
   Repartir una cantidad entre lotes es otra operación y no se implementa acá.

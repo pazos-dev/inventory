@@ -1,0 +1,126 @@
+# Disponible, contratos de lectura y versión de existencia
+
+Tres cosas que hoy el motor no hace y el humano decidio tocar: paginar por keyset, calcular el
+disponible y defender la existencia de una actualizacion perdida.
+
+## Specs
+
+S1 — **El listado de ubicaciones conserva las dos formas de paginar.** Palabras del humano: «no
+quites la paginacion se mantienen los dos tipos de busqueda» y «tienen que estar ambos paginacion y
+cursor». El puerto ofrece las dos lecturas, como ya hace `MovementReader` con `list` y `listAfter`:
+`listByWarehouse(warehouseId, query: PageQuery)` por `limit`/`offset`, y
+`listByWarehouseAfter(warehouseId, after: LocationId | null, limit)` por cursor. La de cursor traduce
+el cursor por clave primaria a su posicion y la pagina es el tramo siguiente del indice, asi que
+cuesta lo mismo al principio que al final; un cursor que no existe **falla** con el error del concepto
+en vez de devolver una pagina vacia, que el que recorre leeria como el final. Se agrega el indice
+`(company_id, warehouse_id, id)` (issue #5) y se cierra el #6.
+
+Las dos lecturas no pueden divergir: el contrato exige que recorrer con cursor de exactamente lo mismo
+que concatenar las paginas por `offset` sobre una tabla quieta. Y no se unifican en un metodo con
+union de entrada: los dos caminos prometen cosas distintas —con `offset` una fila insertada antes del
+punto repetiria o saltearia una fila, con cursor no— y un nombre unico esconde esa diferencia.
+
+S2 — **La lectura de existencias por articulo conserva las dos formas de paginar.** El mismo patron
+que S1: `findByArticle(articleId, query: PageQuery, filter?)` por `limit`/`offset` y
+`findByArticleAfter(articleId, after: StockKey | null, limit, filter?)` por cursor, con el orden
+estable y declarado en el puerto (`warehouseId`, despues `lotId` con los nulos primero, despues
+`locationId` con los nulos primero) y el cursor como clave de la ultima fila devuelta. Mismo rechazo
+para un cursor inexistente, y la misma exigencia de que el recorrido por cursor coincida con la
+concatenacion de las paginas por `offset`. El mecanismo SQL es del adaptador; el contrato es del
+puerto.
+
+S3 — **Disponible exacto y por par.** Palabras del humano: «ambas por si solo se da almacen descuenta
+por fifo». Se exponen las dos preguntas:
+
+- exacta: por `StockKey`, la cantidad de la existencia menos lo que la compromete;
+- por `StockPair`: el total del par menos lo comprometido en el par, cruzando lotes y ubicaciones.
+
+El disponible **se calcula, no se guarda**: guardarlo seria estado redundante que hay que mantener en
+cada rama de escritura y en la reconstruccion.
+
+Reglas que fija el diseno, porque la spec no las decia:
+
+- Una reserva con `lotId` o `locationId` en `null` significa «cualquiera» —lo dice el propio
+  `Reservation`—, asi que en la consulta exacta **no** se imputa a un lote ni a una ubicacion
+  concreta: cuenta en la del par. El reparto por lote es S5.
+- `available` no puede ser negativa: si lo comprometido supera lo que hay, el disponible es cero y no
+  un numero negativo. Lo comprometido se informa tal cual, aunque supere.
+- Una sola lectura de reservas sirve a las dos consultas: `findActiveFor(pairs, options)` devuelve las
+  reservas del par cruzando lotes y ubicaciones, y la consulta exacta filtra esa lista por la clave.
+  No se agrega una lectura por clave que haria un segundo viaje por la misma pregunta.
+- Los totales se arman con el sumador que ya existe en `application/shared`, no con aritmetica nueva.
+- La clase nueva recibe los dos puertos (`StockReader` y `ReservationReader`) y es aparte de
+  `StockQueries`: esa hoy recibe uno solo y sus llamadores no tienen por que cambiar.
+
+S4 — **El vencimiento lo manda el estado, con una bandera.** Palabras del humano: «manda el estado que
+esta vencido y tiene una bandera para descontar igual». Por defecto solo descuenta `active`; con la
+bandera encendida descuenta tambien `expired`. El instante no viaja en el pedido: el dominio no lee
+reloj y quien barre las vencidas ya mueve el estado con `withStatus('expired')`.
+
+S5 — **Descontar por FIFO cuando se pide por almacen.** Palabras del humano: «si solo se da almacen
+descuenta por fifo». La consulta por par devuelve, ademas del total, **la asignacion por lote**: lo
+comprometido se imputa a los lotes mas viejos primero, y cada lote responde su disponible propio. El
+unico orden de ingreso que el inventario tiene es el historial (`recorded_seq` del primer ingreso de
+cada lote en ese almacen), asi que hace falta un puerto de lectura nuevo para preguntarlo. Queda
+fuera: FEFO, que necesita el vencimiento del lote y ese dato es del catalogo.
+
+S6 — **La existencia lleva version.** `stock` gana `version integer not null default 0`. `saveMany`
+compara y rechaza una escritura con la version vieja con un error con nombre propio, en vez de pisar
+en silencio; `replaceAll` y la reconstruccion escriben la version que calcularon. Sin migraciones: es
+un esquema nuevo y una base nueva.
+
+## Tasks
+
+| ID | Spec | Que hace | Commit |
+| --- | --- | --- | --- |
+| T1 | S1 | Cursor en el listado de ubicaciones + indice `(company_id, warehouse_id, id)` (#5, #6) | `feat(core,postgres)!: pagina el listado de ubicaciones por keyset` |
+| T2 | S2 | Cursor en la lectura de existencias por articulo | `feat(core,postgres)!: pagina las existencias por articulo` |
+| T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expone el disponible calculado` |
+| T4 | S5 | Asignacion FIFO por lote + puerto del orden de ingreso | `feat(core,postgres): imputa lo reservado por FIFO de lote` |
+| T5 | S6 | `version` en `stock`, conflicto con nombre propio, rebuild | `feat(core,postgres)!: versiona la existencia contra la actualizacion perdida` |
+
+## Log
+
+L1 — «Me interesa tocar estos puntos.» y las seis lineas del motor, textuales: «No calcula
+«disponible». La existencia es cantidad fisica; las reservas son registros aparte con estado. Restar
+reservas es del consumidor. / No asigna lotes. Nada de FIFO/FEFO: el lote lo declara quien registra el
+movimiento. / No tiene transporte. Ni HTTP, ni CLI, ni colas: InventoryDb es la fachada y quien la usa
+pone el borde. / No provisiona el rol de aplicacion. Ahora esta documentado con los grants exactos,
+pero crearlo sigue siendo del despliegue. / No garantiza sola la actualizacion perdida. Stock no lleva
+version: dos movimientos concurrentes sobre el mismo par leen y escriben cantidades absolutas. El core
+exige lockByPairs y el adaptador lo cumple; sin eso, el segundo pisa al primero en silencio. / No
+pagina todo con cursor. Almacenes y ubicaciones usan limit/offset; los movimientos ya tienen listAfter
+por keyset; la consulta de existencias por par no pagina ni promete orden.»
+
+L2 — Alcance elegido en el cuestionario: paginacion por keyset, disponible calculado y actualizacion
+perdida con version. Transporte queda afuera; lotes queda afuera hasta que el catalogo exponga datos
+del lote. El rol de aplicacion no es codigo del motor.
+
+L3 — Respuestas del humano al cuestionario del disponible, textuales: «ambas por si solo se da almacen
+descuenta por fifo» y «manda el estado que esta vencido y tiene una bandera para descontar igual».
+
+L4 — Cortes y tamaño. La rama `feat/disponible-y-contratos` arranca con los dos commits de la #8
+(`52a7a59` el adaptador, `5a616da` los docs) y sigue con T1 (`f64717a`) y T2 (`dde5b3a`). T1 son 314
+lineas en 11 archivos; T2, 906 en 15 —la suite de contrato es la mitad del corte, porque cada caso se
+exige contra dos dobles y contra la base—; con la #8 adentro la rama suma unos 2.000 de autoria en 4
+commits. El corte natural de entrega es una PR por tarea; la forma la decide el humano. T2 dejo dos
+cosas honestas: el RED del caso de cursor inexistente en el doble de core fue debil (rechazaba por un
+tipo, no por la regla) y no hubo medicion de tiempo, solo la forma del plan con `EXPLAIN`.
+
+L5 — Correccion del humano sobre el alcance de S1 y S2, textual: «pero no quites la paginacion se
+mantienen los dos tipos de busqueda», y ante la pregunta de si van juntos o separados: «tienen que
+estar ambos paginacion y cursor. que es mejor ambos en una misma busqueda o separados?». Se elige
+separados, por el precedente de `MovementReader` (`list` y `listAfter`) y porque los dos caminos
+prometen cosas distintas. Rehacer T1 y T2 en modo aditivo: la firma por `offset` vuelve, la de cursor
+queda al lado, y el contrato gana el caso que exige que las dos den el mismo recorrido.
+
+L6 — La correccion commiteada como `fix(core,postgres): keep the offset read next to the cursor`, que
+deja el arbol en core 402 y postgres 183. Deuda anotada, no tocada: `packages/core/tests/application/
+movement.test.mjs:79` y `stock-rebuild.test.mjs:133,658` todavia declaran `findByArticle(articleId,
+filter)` en dobles que nunca se invocan (sus contadores asertan 0). Siguen ahi porque tocarlos mete
+riesgo en un corte que no es de paginacion; el dia que alguien los llame, van a mentir.
+
+L7 — «ok t3 pasamos hacerlo que es»: luz verde para T3. Se fijan antes de escribir las reglas que la
+spec no decia: «cualquiera» no se imputa en la consulta exacta, el disponible no es negativo, una sola
+lectura de reservas sirve a las dos consultas, los totales con el sumador existente, y la clase nueva
+aparte de `StockQueries`.

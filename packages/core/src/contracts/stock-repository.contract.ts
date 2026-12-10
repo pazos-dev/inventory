@@ -2,6 +2,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
 import type { StockKey, StockRepository } from '../application/stock/index.js';
+import type { PageQuery } from '../application/shared/index.js';
 import { LocationId } from '../domain/location/index.js';
 import { ArticleId } from '../domain/shared/index.js';
 import { LotId, Stock } from '../domain/stock/index.js';
@@ -28,6 +29,11 @@ const lot = new LotId('LOT-1');
 const otherLot = new LotId('LOT-2');
 const location = new LocationId('LOC-1');
 const otherLocation = new LocationId('LOC-2');
+
+/** Una pagina holgada: mas grande que cualquier siembra de estos casos. */
+function page(limit: number, offset: number): PageQuery {
+  return { limit, offset };
+}
 
 function stock(
   articleId: ArticleId,
@@ -113,9 +119,11 @@ export function stockRepositoryContract({
       stock(otherArticle, second, null, 11),
     ]);
 
-    const pair = await repository.findByArticle(article, { warehouseId: first });
-    const everywhere = await repository.findByArticle(article);
-    const nothing = await repository.findByArticle(otherArticle, { warehouseId: first });
+    const pair = await repository.findByArticle(article, page(10, 0), { warehouseId: first });
+    const everywhere = await repository.findByArticle(article, page(10, 0));
+    const nothing = await repository.findByArticle(otherArticle, page(10, 0), {
+      warehouseId: first,
+    });
 
     equal(pair.length, 1);
     equal(pair[0]?.warehouseId.value, first.value);
@@ -199,8 +207,8 @@ export function stockRepositoryContract({
       stock(otherArticle, first, lot, 9, location),
     ]);
 
-    const pair = await repository.findByArticle(article, { warehouseId: first });
-    const everywhere = await repository.findByArticle(article);
+    const pair = await repository.findByArticle(article, page(10, 0), { warehouseId: first });
+    const everywhere = await repository.findByArticle(article, page(10, 0));
 
     equal(pair.length, 1);
     equal(pair[0]?.warehouseId.value, first.value);
@@ -222,13 +230,13 @@ export function stockRepositoryContract({
       stock(otherArticle, first, otherLot, 19, location),
     ]);
 
-    const warehouse = await repository.findByArticle(article, { warehouseId: first });
-    const located = await repository.findByArticle(article, { locationId: location });
-    const pair = await repository.findByArticle(article, {
+    const warehouse = await repository.findByArticle(article, page(10, 0), { warehouseId: first });
+    const located = await repository.findByArticle(article, page(10, 0), { locationId: location });
+    const pair = await repository.findByArticle(article, page(10, 0), {
       warehouseId: first,
       locationId: location,
     });
-    const elsewhere = await repository.findByArticle(article, {
+    const elsewhere = await repository.findByArticle(article, page(10, 0), {
       warehouseId: second,
       locationId: location,
     });

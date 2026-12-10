@@ -15,6 +15,6 @@ export type {
   StockRepository,
 } from './ports.js';
 export { StockQueries } from './queries.js';
-export type { StockListInput } from './queries.js';
+export type { StockCursorInput, StockListInput } from './queries.js';
 export type { StockRebuildDependencies, StockRebuildResult } from './rebuild.js';
 export { StockRebuild } from './rebuild.js';

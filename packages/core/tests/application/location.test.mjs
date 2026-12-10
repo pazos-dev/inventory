@@ -17,7 +17,14 @@ import {
  */
 function createStore(initial = []) {
   const items = new Map(initial.map((location) => [location.id.value, location]));
-  const calls = { findById: 0, listByWarehouse: 0, insert: 0, update: 0, delete: 0 };
+  const calls = {
+    findById: 0,
+    listByWarehouse: 0,
+    listByWarehouseAfter: 0,
+    insert: 0,
+    update: 0,
+    delete: 0,
+  };
   let asked = null;
 
   const reader = {
@@ -25,12 +32,35 @@ function createStore(initial = []) {
       calls.findById += 1;
       return items.get(id.value) ?? null;
     },
+    // Offset sobre el orden de id: el que pagina no lleva cursor, lleva el salto.
     listByWarehouse: async (warehouseId, query) => {
       calls.listByWarehouse += 1;
       asked = { warehouseId: warehouseId.value, ...query };
-      return [...items.values()]
+      const ordered = [...items.values()]
         .filter((location) => location.warehouseId.value === warehouseId.value)
-        .slice(query.offset, query.offset + query.limit);
+        .sort((left, right) => left.id.value.localeCompare(right.id.value));
+
+      return ordered.slice(query.offset, query.offset + query.limit);
+    },
+    // Keyset sobre el orden de id: desde el cursor hasta el final, nunca desde el principio.
+    listByWarehouseAfter: async (warehouseId, after, limit) => {
+      calls.listByWarehouseAfter += 1;
+      asked = { warehouseId: warehouseId.value, after: after?.value ?? null, limit };
+      const ordered = [...items.values()]
+        .filter((location) => location.warehouseId.value === warehouseId.value)
+        .sort((left, right) => left.id.value.localeCompare(right.id.value));
+
+      if (after === null) {
+        return ordered.slice(0, limit);
+      }
+
+      const cursor = ordered.findIndex((location) => location.id.equals(after));
+      // Un cursor que no existe no puede responder una pagina vacia: cortaria el listado.
+      if (cursor === -1) {
+        throw new Error(`there is no location with id ${after.value}`);
+      }
+
+      return ordered.slice(cursor + 1, cursor + 1 + limit);
     },
     existsInWarehouse: async (warehouseId) =>
       [...items.values()].some((location) => location.warehouseId.value === warehouseId.value),
@@ -120,6 +150,7 @@ test('creating a location writes it once and never reads', async () => {
   assert.deepEqual(store.calls, {
     findById: 0,
     listByWarehouse: 0,
+    listByWarehouseAfter: 0,
     insert: 1,
     update: 0,
     delete: 0,
@@ -142,6 +173,7 @@ test('creating a location whose id is already taken returns the stored one', asy
   assert.deepEqual(store.calls, {
     findById: 0,
     listByWarehouse: 0,
+    listByWarehouseAfter: 0,
     insert: 1,
     update: 0,
     delete: 0,
@@ -192,6 +224,7 @@ test('updating a location changes its form and keeps the stored warehouse', asyn
   assert.deepEqual(store.calls, {
     findById: 2,
     listByWarehouse: 0,
+    listByWarehouseAfter: 0,
     insert: 0,
     update: 1,
     delete: 0,
@@ -210,6 +243,7 @@ test('removing a location without stock deletes it once', async () => {
   assert.deepEqual(store.calls, {
     findById: 0,
     listByWarehouse: 0,
+    listByWarehouseAfter: 0,
     insert: 0,
     update: 0,
     delete: 1,
@@ -234,6 +268,7 @@ test('removing a location that still holds stock fails and never writes', async 
   assert.deepEqual(store.calls, {
     findById: 0,
     listByWarehouse: 0,
+    listByWarehouseAfter: 0,
     insert: 0,
     update: 0,
     delete: 0,
@@ -251,6 +286,7 @@ test('removing an unknown location still answers false', async () => {
   assert.deepEqual(store.calls, {
     findById: 0,
     listByWarehouse: 0,
+    listByWarehouseAfter: 0,
     insert: 0,
     update: 0,
     delete: 1,
@@ -302,6 +338,20 @@ test('listing the locations of a warehouse pages with one extra and reports hasM
   assert.equal(store.calls.listByWarehouse, 2);
 });
 
+test('listing the locations of a warehouse by offset beyond the end returns an empty page', async () => {
+  const store = createStore([location('LOC-1', ['E', 'A', '1'])]);
+
+  const page = await LocationQueries.listByWarehouse(store.reader, 'WH-1', {
+    limit: 10,
+    offset: 9,
+  });
+
+  // Un salto mas alla del final es el final del listado, no un error: el que pagina por offset no
+  // tiene una identidad que comprobar.
+  assert.deepEqual(page.items, []);
+  assert.equal(page.hasMore, false);
+});
+
 test('listing the locations of a warehouse without locations returns an empty page', async () => {
   const store = createStore([location('LOC-1', ['E', 'A', '1'])]);
 
@@ -327,6 +377,82 @@ test('listing with an invalid warehouse id fails before asking the port', async 
 
   assert.equal(store.asked(), null);
   assert.equal(store.calls.listByWarehouse, 0);
+});
+
+test('listing with an invalid offset fails before asking the port', async () => {
+  const store = createStore([location('LOC-1', ['E', 'A', '1'])]);
+
+  await assert.rejects(
+    () => LocationQueries.listByWarehouse(store.reader, 'WH-1', { limit: 10, offset: -1 }),
+    (error) => error.name === 'InvalidPageOffsetError',
+  );
+
+  assert.equal(store.asked(), null);
+  assert.equal(store.calls.listByWarehouse, 0);
+});
+
+test('listing by cursor pages with one extra and reports hasMore', async () => {
+  const store = createStore([
+    location('LOC-1', ['E', 'A', '1']),
+    location('LOC-2', ['E', 'A', '2']),
+    location('LOC-3', ['E', 'A', '3']),
+    location('LOC-4', ['E', 'B', '1'], 'WH-2'),
+  ]);
+
+  const first = await LocationQueries.listByWarehouseAfter(store.reader, ' WH-1 ', null, 2);
+
+  assert.deepEqual(
+    first.items.map((item) => item.id.value),
+    ['LOC-1', 'LOC-2'],
+  );
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(store.asked(), { warehouseId: 'WH-1', after: null, limit: 3 });
+
+  const second = await LocationQueries.listByWarehouseAfter(store.reader, 'WH-1', 'LOC-2', 2);
+
+  assert.deepEqual(
+    second.items.map((item) => item.id.value),
+    ['LOC-3'],
+  );
+  assert.equal(second.hasMore, false);
+  assert.deepEqual(store.asked(), { warehouseId: 'WH-1', after: 'LOC-2', limit: 3 });
+  assert.equal(store.calls.listByWarehouseAfter, 2);
+});
+
+test('listing by cursor an empty warehouse returns an empty page', async () => {
+  const store = createStore([location('LOC-1', ['E', 'A', '1'])]);
+
+  const page = await LocationQueries.listByWarehouseAfter(store.reader, 'WH-2', null, 10);
+
+  assert.deepEqual(page.items, []);
+  assert.equal(page.hasMore, false);
+});
+
+test('listing by cursor with an invalid warehouse id fails before asking the port', async () => {
+  const store = createStore([location('LOC-1', ['E', 'A', '1'])]);
+
+  await assert.rejects(
+    () => LocationQueries.listByWarehouseAfter(store.reader, '  ', null, 10),
+    (error) =>
+      error instanceof WarehouseError &&
+      error.name === 'InvalidWarehouseIdError' &&
+      error.message === 'warehouse id must be a non-empty string',
+  );
+
+  assert.equal(store.asked(), null);
+  assert.equal(store.calls.listByWarehouseAfter, 0);
+});
+
+test('listing by cursor with an invalid cursor id fails before asking the port', async () => {
+  const store = createStore([location('LOC-1', ['E', 'A', '1'])]);
+
+  await assert.rejects(
+    () => LocationQueries.listByWarehouseAfter(store.reader, 'WH-1', '  ', 10),
+    (error) => error instanceof LocationError && error.name === 'InvalidLocationIdError',
+  );
+
+  assert.equal(store.asked(), null);
+  assert.equal(store.calls.listByWarehouseAfter, 0);
 });
 
 test('reading with an invalid id fails instead of reporting absence', async () => {
