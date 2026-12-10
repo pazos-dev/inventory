@@ -115,3 +115,13 @@ el validador lo aprobo. Queda sin review nativo `bf13504` (el alcance del motor,
 proveedor pide partirlo en candidatos mas chicos, y eso implica reescribir la historia de la rama. La
 cobertura de ese commit es la suite de aislamiento (154 pruebas, con la politica medida bajo un rol
 no dueno) y la verificacion independiente de los cuatro items de riesgo.
+
+**L9** — El review del tramo del adaptador, ya partido. El candidato de 851 lineas entra en el
+presupuesto; encontro tres defectos reales del codigo final: `replaceAll` habia perdido su exclusion
+(una llamada directa se cruzaba con escrituras) y el bloqueo compartido se tomaba con un `SELECT`
+adentro de la transaccion, que en `repeatable read` fija el snapshot antes de esperar a una
+reconstruccion —el mismo error que ya estaba corregido del lado exclusivo y que del lado compartido
+nadie habia mirado—. La ventana compartida pasa a tomarse antes del `begin`, como la exclusiva, y todo
+comando de una empresa la lleva; `replaceAll` conserva el bloqueo de tabla de siempre cuando no esta
+dentro de la ventana exclusiva, que es lo que su contrato esperaba. Aprobado y quemado, con un test de
+contrato que estaba en rojo y ahora pasa como evidencia de la ultima correccion.
