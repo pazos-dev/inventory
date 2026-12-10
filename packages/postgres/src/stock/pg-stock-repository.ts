@@ -141,6 +141,50 @@ function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
   return [...byIdentity.values()];
 }
 
+/**
+ * El lote repartido en rondas de identidades distintas: la ronda `n` lleva la `n`-esima aparicion de
+ * cada identidad, en el orden en que llegaron.
+ *
+ * Un `insert ... on conflict` no puede tocar la misma fila dos veces en un statement (Postgres
+ * responde 21000), y desde que la existencia lleva version tampoco alcanza con quedarse con la
+ * ultima aparicion: cada una continua la version que dejo la anterior, asi que escribirla sola
+ * rechazaria un lote correcto —1 y 2 sobre una identidad nueva— y aceptaria el conflicto que el
+ * llamador escribio —dos veces la misma version—. Por rondas, cada statement toca identidades
+ * distintas y la version se compara en el orden en que el llamador la mando.
+ */
+function roundsByIdentity(stocks: readonly Stock[]): readonly (readonly Stock[])[] {
+  const occurrences = new Map<string, Stock[]>();
+
+  for (const stock of stocks) {
+    const identity = stockIdentity(stock.articleId, stock);
+    const seen = occurrences.get(identity);
+
+    if (seen === undefined) {
+      occurrences.set(identity, [stock]);
+      continue;
+    }
+
+    seen.push(stock);
+  }
+
+  const rounds: Stock[][] = [];
+
+  for (const seen of occurrences.values()) {
+    for (const [index, stock] of seen.entries()) {
+      const round = rounds[index];
+
+      if (round === undefined) {
+        rounds[index] = [stock];
+        continue;
+      }
+
+      round.push(stock);
+    }
+  }
+
+  return rounds;
+}
+
 /** El error que explica la fila que el statement no escribio, con la clave y las dos versiones. */
 function rejectionOf(row: RejectedRow): StockVersionConflictError {
   const key = {
@@ -187,27 +231,31 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
   }
 
   /**
-   * Un lote puede traer la misma identidad dos veces y un solo `insert ... on conflict` no puede
-   * tocar la misma fila dos veces (Postgres responde 21000): se escribe una vez, con la ultima
-   * version y la ultima cantidad, que es lo mismo que dejaria escribirlas en orden.
+   * Un lote puede traer la misma identidad varias veces y se escribe en el orden en que llega: una
+   * ronda por posicion —la primera aparicion de cada identidad, despues la segunda, y asi— y cada
+   * ronda en su propio statement. Postgres no ve la misma fila dos veces en un statement y la
+   * version se compara como la mando el llamador, que es lo unico que hace valer el invariante del
+   * puerto cuando el lote repite una identidad.
    *
    * Cada tanda compara y escribe en el mismo statement, y la que no escribe todo lo que trae rechaza
    * el lote entero: la transaccion se deshace y no queda la mitad aplicada.
    */
   async saveMany(stocks: readonly Stock[]): Promise<void> {
-    const distinct = distinctByIdentity(stocks);
+    const rounds = roundsByIdentity(stocks);
 
     return this.#writing(async (company) => {
-      for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
-        const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
-        const { rows } = await this.session.query<RejectedRow>(
-          compareAndWriteSql(batch.length),
-          valuesOf(company, batch),
-        );
-        const [rejected] = rows;
+      for (const round of rounds) {
+        for (let start = 0; start < round.length; start += ROWS_PER_STATEMENT) {
+          const batch = round.slice(start, start + ROWS_PER_STATEMENT);
+          const { rows } = await this.session.query<RejectedRow>(
+            compareAndWriteSql(batch.length),
+            valuesOf(company, batch),
+          );
+          const [rejected] = rows;
 
-        if (rejected !== undefined) {
-          throw rejectionOf(rejected);
+          if (rejected !== undefined) {
+            throw rejectionOf(rejected);
+          }
         }
       }
     });
@@ -216,6 +264,10 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
   async replaceAll(stocks: readonly Stock[]): Promise<void> {
     // Lo que no viene en el lote no existe: es la unica forma de que el guardado y el historial
     // digan lo mismo. `transaction` se une a la que abrio quien llama, si la hay.
+
+    // Aca si vale quedarse con la ultima aparicion de cada identidad —que el borrado de abajo deja
+    // como valor final—: `replaceAll` no compara versiones, asi que el orden de una identidad
+    // repetida no cambia lo guardado.
     const distinct = distinctByIdentity(stocks);
 
     const replace = async () => {

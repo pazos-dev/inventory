@@ -177,9 +177,16 @@ export interface StockRepository extends StockReader {
    * versiones: escribir la mitad dejaria un movimiento aplicado a medias y un saldo que no dice que
    * lo esta.
    *
+   * Un lote puede traer la misma identidad varias veces y entonces se escribe **en el orden en que
+   * llega**: cada aparicion lleva la version que deja la anterior, asi que dos apariciones con la
+   * misma version son un conflicto y una con la version vieja rechaza el lote entero, igual que
+   * cualquier otra escritura que no continua. El adaptador no puede quedarse con la ultima.
+   *
    * La comparacion y la escritura son un solo paso del adaptador. `lockByPairs` cierra la ventana del
-   * par; la version cierra la de la identidad que ese bloqueo no cubre —un escritor que no lo pide, o
-   * una existencia en la mano de quien leyo antes de una reconstruccion, que recalculo las suyas—.
+   * par y la version la de la identidad, que es la ventana de quien escribe sin pedir ese bloqueo.
+   * La version **no es una epoca**: despues de una reconstruccion, un escritor que leyo la version
+   * `N` antes escribe `N + 1`, que es justo lo que la reconstruccion pudo dejar guardado al recalcular
+   * la misma historia, y su cantidad vieja se acepta.
    */
   saveMany(stocks: readonly Stock[]): Promise<void>;
 

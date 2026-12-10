@@ -257,3 +257,29 @@ Decision del humano ante el escalamiento: corregir y volver a revisar. La correc
 nombres en los dos archivos de test (`anyLot`/`anyLocation` quedan para la reserva, `noLot`/`noLocation`
 para la existencia), con el comentario que explica por que no son lo mismo. Ninguna asercion cambio:
 los 18 casos de los dos archivos siguen verdes. El comportamiento del motor no se toco.
+
+L18 — La segunda revision escalo, pero el refuter **corroboró** un hallazgo severo y el store del
+proveedor (`.git/gentle-ai/review-transactions/v2/<lineage>/review-state.json`) guarda los textos que
+la fachada no expone: los lei de ahi en vez de adivinar. Dos criticos, y los dos eran reales:
+
+- **`R1-001`** (riesgo, `pg-stock-repository.ts:201`): `saveMany` deduplicaba el lote por identidad
+  quedandose con la ultima. Sin version eso era inofensivo; con version rompe el invariante por los dos
+  lados: dos escrituras de la misma identidad en la **misma** version se colapsaban en una y el
+  conflicto se perdia en silencio, y un lote correcto con la misma identidad en versiones consecutivas
+  se rechazaba porque solo sobrevivia la ultima. Arreglado conservando la promesa vieja: el lote se
+  agrupa por identidad guardando el orden y se escribe **una sentencia por posicion de ocurrencia**, asi
+  Postgres nunca ve la misma fila dos veces en un statement y las versiones se comparan ronda por ronda.
+- **`R3-001`** (confiabilidad, `stock.ts:96`): la reconstruccion no es una **epoca**. Un escritor que leyo
+  la version `N` antes de reconstruir lleva `N + 1`; la reconstruccion recalcula `N`, la condicion
+  `stock.version = excluded.version - 1` lo acepta y pisa la cantidad reconstruida. Mi L15 decia que eso
+  quedaba cerrado y era falso: la ventana exclusiva frena escritores concurrentes, no a un lector que
+  leyo antes y escribe despues. No se toca el comportamiento —S6 congelo «escriben la version que
+  calcularon» y la reconstruccion no lee versiones guardadas—: se corrige la **afirmacion** en los dos
+  README y en el JSDoc del puerto, y queda nombrado que una epoca es la forma de cerrarlo.
+- **`R2-001`**: el parrafo del FIFO describia el comportamiento anterior a mi tope por libre del lote.
+- **`R2-003`**: el conteo de casos de contrato de postgres. El worker lo verifico y el 113 de antes era
+  correcto; con los tres casos nuevos queda en 116, y el 118 que pedia la sugerencia no se sostiene.
+
+Verificado: `pnpm check` verde con core **442** y postgres **201** contra base real, RED observado en los
+tres casos nuevos contra el doble y contra la base, y un diferencial de las suites que el pedido no
+nombraba con los mismos conteos antes y despues.

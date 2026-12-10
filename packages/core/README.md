@@ -441,7 +441,7 @@ historial que ya existe, así que tampoco la edita a mano.
 | `MovementReader` | `findById(id)`, `list(query)`, `listAfter(after, limit)`, `findByReference(reference)` y `findByArticle(articleId, query)`. Estrategia de lectura del historial: `list` y `listAfter` devuelven movimientos **en el orden en que se registraron**, estable entre llamadas, que es el que necesita la reconstrucción para componer la historia completa página a página. `occurredAt` es tiempo del negocio y no define ese orden: dos hechos pueden compartir la fecha. **El adaptador tiene que persistir una secuencia de registro monótona** —una columna que solo crece al insertar— y ordenar por ella: sin ese dato el orden de registro no se puede reconstruir. Las dos lecturas existen porque no son la misma: `list` pagina por `offset` para una pantalla, y `listAfter` pagina por **keyset** desde un cursor —`null` arranca en el más viejo— para recorrer el historial entero, que es lo que hace la reconstrucción; con `offset` cada viaje recorre el índice desde el principio para descartar lo salteado, y con el cursor la página es un rango, igual de barata al final que al principio. Un cursor que no existe no responde una página vacía —eso cortaría el historial en silencio—: el adaptador falla. `findByReference` devuelve **todos** los movimientos de esa referencia, en cualquier motivo y sin orden garantizado; la referencia llega recortada y no vacía, porque el caso de uso la construye antes del puerto. `findByArticle` devuelve hasta `limit` movimientos del artículo saltando `offset`, en un orden estable entre llamadas para que dos páginas consecutivas compongan la misma secuencia que una sola, y el caso de uso pide `limit + 1` para responder `hasMore`. |
 | `MovementWriter` | `insert(movement)`: `inserted`, o `alreadyRecorded` con el movimiento guardado. La repetición la resuelve el adaptador con su índice único. |
 | `StockReader` | `findMany(keys)`, `findByPairs(pairs)`, `findByArticle(articleId, query, filter?)`, `findByArticleAfter(articleId, after, limit, filter?)`, `findByLocation(locationId)` y `existsInWarehouse(warehouseId)`. Lectura de existencias, sin forma de escribir: `findMany` se pide por la identidad completa —lote y ubicación incluidos, `null` para la existencia sin lote y sin ubicar— y devuelve solo las existencias que ya están; `findByPairs` lee varias parejas `StockPair = articleId + warehouseId` en **una sola** llamada, de cualquier lote y ubicación, porque un movimiento toca varios pares y no paga un viaje por cada uno, y sin pares responde `[]`; la lectura por artículo ofrece **las dos formas de paginar**, porque no prometen lo mismo: `findByArticle(articleId, query, filter?)` devuelve hasta `limit` existencias saltando `offset`, que es lo que pide una pantalla, y `findByArticleAfter(articleId, after, limit, filter?)` pagina **por keyset** desde un cursor `after` que es la `StockKey` de la última fila devuelta (`null` arranca en la primera). Las dos comparten un orden que es parte del contrato —**`warehouseId`, después `lotId` con los nulos primero, después `locationId` con los nulos primero**— y es lo que hace que concatenar las páginas por `offset` y caminar con el cursor den la misma secuencia que leer el artículo de una vez, y el contrato lo exige con un caso; el orden es total porque la clave de una existencia es el artículo, el almacén, el lote y la ubicación, y `null` es un valor del orden —la existencia sin lote va antes que todas las que lo tienen— y no una ausencia. Una fila insertada antes del punto repetiría o saltearía una fila con `offset`, y con cursor no: por eso son dos métodos y no uno con la entrada unida, que escondería esa diferencia. `StockFilter = { warehouseId?, locationId? }` acota las dos, sin ninguno es el artículo entero, y una página vacía es el final en las dos; el cursor continúa dentro de lo acotado, un cursor que no existe no responde una página vacía —eso cortaría la lectura en silencio— y el adaptador falla. En las dos el caso de uso pide `limit + 1` para responder `hasMore`. `findByLocation` devuelve todas las existencias de una ubicación, de cualquier artículo y lote, sin orden garantizado y `[]` cuando no guarda ninguna; `existsInWarehouse` responde si el almacén guarda alguna existencia, sea cual sea el artículo, el lote o la ubicación, porque quien borra el almacén no sabe qué artículos lo ocupan. |
-| `StockRepository` | `lockByPairs(pairs)`, `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. `lockByPairs` toma el bloqueo de esos pares `StockPair` hasta el final de la transacción, **exista o no** la existencia que hoy los ocupa —el bloqueo de fila no bloquea nada para la identidad que todavía no está—, y es lo que impide que dos registros del mismo par lean la misma base y el segundo pise el efecto del primero; un adaptador que no puede bloquear rechaza el pedido en vez de cumplirlo a medias. La escritura va en lote porque un movimiento toca varias existencias, y **cada existencia tiene que continuar la versión guardada**: `saveMany` acepta una con versión `V` solo si el valor previo de su clave —la fila guardada, o la ausencia, que cuenta como `0`— es `V − 1`, deja el resto como estaba y rechaza el lote **entero** con `StockVersionConflictError` cuando una no continúa (§La versión de la existencia); `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— sin comparar, porque es la reconstrucción y es dueña del valor que escribe; quien solo consulta recibe el lector y no puede escribir. |
+| `StockRepository` | `lockByPairs(pairs)`, `saveMany(stocks)`, `replaceAll(stocks)` y hereda `StockReader`, con `StockKey = articleId + warehouseId + lotId + locationId`. `lockByPairs` toma el bloqueo de esos pares `StockPair` hasta el final de la transacción, **exista o no** la existencia que hoy los ocupa —el bloqueo de fila no bloquea nada para la identidad que todavía no está—, y es lo que impide que dos registros del mismo par lean la misma base y el segundo pise el efecto del primero; un adaptador que no puede bloquear rechaza el pedido en vez de cumplirlo a medias. La escritura va en lote porque un movimiento toca varias existencias, y **cada existencia tiene que continuar la versión guardada**: `saveMany` acepta una con versión `V` solo si el valor previo de su clave —la fila guardada, o la ausencia, que cuenta como `0`— es `V − 1`, deja el resto como estaba y rechaza el lote **entero** con `StockVersionConflictError` cuando una no continúa (§La versión de la existencia); un lote que trae la misma identidad varias veces la escribe **en orden**, cada aparición continuando la versión que dejó la anterior, y no como un solo valor final; `replaceAll` deja el guardado exactamente como el lote —lo que no está, no existe— sin comparar, porque es la reconstrucción y es dueña del valor que escribe; quien solo consulta recibe el lector y no puede escribir. |
 | `StockMinimumReader` | `findMany(keys)` con `StockMinimumKey = articleId + warehouseId`. Lectura de mínimos **en lote**, porque un movimiento toca varios pares y el registro no paga un viaje por cada uno: devuelve solo los mínimos que existen, así que el par sin mínimo no es un error. La clave no lleva lote: el mínimo es del par. |
 | `StockMinimumWriter` | `save(minimum)` y `remove(key)`. `save` es un **upsert**, no un alta: la identidad es el par, no hay un id que elegir ni un estado previo que consultar. `remove` borra el mínimo de ese par. |
 | `WarehouseReader` | `findById(id)` y `list(query)`. Estrategia de lectura: `list` devuelve hasta `limit` almacenes en un orden estable, y el caso de uso pide `limit + 1` para responder `hasMore` sin exigirle un `COUNT` al adaptador. |
@@ -705,14 +705,22 @@ se eligió y la ubicación no lo cambia; la física de un lote suma todas sus ub
 reparto es entre lotes. Una reserva que nombra una ubicación en la que ese lote no está también se
 imputa al lote.
 
-**Lo que no nombra lote se reparte por FIFO, sin pasar la física de cada lote.** La reserva sin lote
-es «cualquiera» —la ubicación no la imputa— y lo comprometido se asigna del lote más viejo al más
-nuevo, con el tope de la física de cada uno: el reparto no descuenta lo que una reserva con lote ya
-se llevó de ese lote. Lo que no entra en ninguno sigue contando en el total del par y se informa como
-la parte **sin lote**, la única entrada que puede existir sin cantidad física.
+**Lo que no nombra lote se reparte por FIFO, con el tope de lo que cada lote tiene libre.** La reserva
+sin lote es «cualquiera» —la ubicación no la imputa— y lo comprometido se asigna del lote más viejo al
+más nuevo tomando de cada uno su cantidad libre, `física − reservado`, y nunca la física entera: una
+reserva que nombra ese lote ya lo comprometió, y con el tope viejo el lote quedaba comprometido por
+encima de su física y el sobrante caía en un lote más nuevo, que es justo lo que el FIFO tiene que
+evitar. Lo que no entra en ningún lote sigue contando en el total del par y se informa en la parte
+**sin lote**.
 
 **La existencia sin lote se informa aparte.** `lotId: null` es una identidad más: participa del
 reparto en **su** lugar del orden y aparece con su física y lo que le tocó.
+
+**Una entrada puede tener física `0`, y no es solo la que no tiene lote.** Aparece toda identidad con
+física o con algo comprometido, así que un lote sin existencia y con una reserva que lo nombra se
+informa con `physical: 0`, su comprometido tal cual y disponible `0`, porque no hay nada de dónde
+descontar. La parte **sin lote** es una entrada más, no la única: ahí cae lo que el reparto FIFO no
+pudo poner en ningún lote.
 
 **Los totales no pueden divergir.** La suma de `physical` de las entradas es el `physical` del par y
 la de `reserved` es su `reserved`: las dos cifras del par salen de `totalQuantity` sobre las mismas
@@ -736,9 +744,18 @@ movimiento aplicado a medias y un saldo que no dice que lo está. La primera esc
 identidad lleva `1`, que es lo que produce un movimiento sobre `Stock.zero`.
 
 La comparación y la escritura son un solo paso del adaptador, así que entre la lectura que produjo la
-versión y la escritura no hay ventana. `lockByPairs` cierra la del par; la versión cierra la de la
-identidad que ese bloqueo no cubre: un escritor que no lo pide, o una existencia en la mano de quien
-leyó antes de una reconstrucción.
+versión y la escritura no hay ventana. Lo que defiende la actualización perdida son dos cosas, y
+ninguna es una época: `lockByPairs` cierra la ventana del par —dos registros del mismo par no se
+pisan—, y la versión cierra la de la identidad para quien escribe sin pedir ese bloqueo, porque una
+escritura que no continúa la fila guardada se rechaza.
+
+**La reconstrucción no es una época, y eso deja un agujero.** La versión es una cuenta de escrituras:
+la reconstrucción la recalcula desde el historial y no compara nada, así que después de reconstruir un
+escritor que leyó la versión `N` antes sigue teniendo `N + 1` en la mano y `saveMany` lo acepta —la
+fila quedó en `N` porque la historia es la misma y la reconstrucción contó los mismos movimientos—, y
+su cantidad vieja reemplaza a la reconstruida. La ventana exclusiva **no** cierra eso: frena
+escritores concurrentes, no a un lector que leyó antes y escribe después. Cerrarlo pediría una época
+—un valor que cambie en cada reconstrucción y que la escritura tenga que nombrar—, y hoy no existe.
 
 `replaceAll` no compara: es la reconstrucción, que es dueña del valor que escribe, y guarda
 exactamente la versión de cada existencia que recibe.
@@ -770,10 +787,13 @@ produce. Correrla dos veces da el mismo resultado.
 | 4 | En la misma transacción reemplaza todo con `stocks.replaceAll(stocks)` —un solo viaje—: lo que el historial no produce deja de existir, historial vacío incluido. |
 
 **Reconstruir recalcula la versión contando el historial**, y `replaceAll` la escribe tal cual porque
-no compara (§La versión de la existencia). Eso es lo que cierra la escritura vieja después de una
-reconstrucción: quien tenía una existencia en la mano con la versión de antes no la ve continuar en
-la fila reconstruida y tiene que releerla, en vez de pisar el resultado con la cantidad que calculó
-sobre el guardado anterior.
+no compara (§La versión de la existencia). Eso rechaza la escritura vieja **cuando el número cambió**
+—quien tenía una existencia en la mano con la versión de antes no la ve continuar y tiene que
+releerla—, pero no convierte la reconstrucción en una época: si la historia es la misma y la
+reconstrucción vuelve al número que el escritor había leído, su escritura continúa la fila
+reconstruida y se acepta con la cantidad que calculó sobre el guardado anterior. Es el agujero que
+§La versión de la existencia deja anotado, y la ventana exclusiva no lo cierra porque frena
+escritores concurrentes, no a un lector que leyó antes y escribe después.
 
 **La página del flujo no es la de un listado.** El tope de 100 existe para que una pantalla no pida
 la tabla entera; acá el que pagina es la reconstrucción leyendo la historia completa, así que la
@@ -953,7 +973,9 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
   adaptador o el pedido se rechaza—, y la versión de la existencia cierra la escritura vieja sobre
   una identidad: `saveMany` compara la versión que trae cada existencia con la guardada, acepta solo
   la que la continúa y rechaza el lote entero con `StockVersionConflictError` (§La versión de la
-  existencia). Lo que sigue sin defenderse es la escritura que no pasa por `StockRepository`: un
+  existencia). Hay dos cosas que **no** defiende: la escritura que no pasa por `StockRepository` —un
   `UPDATE` directo sobre la tabla, o un consumidor que guarde cantidades por su cuenta, no compara
-  versiones, y el bloqueo por par solo frena a quien lo pide.
+  versiones, y el bloqueo por par solo frena a quien lo pide— y la escritura que sale de una lectura
+  anterior a una reconstrucción, porque la versión es una cuenta de escrituras y no una época y su
+  número puede volver a coincidir con el que la reconstrucción calculó.
 - Extensión `packages/postgres` (`@pazos-dev/inventory-postgres`).

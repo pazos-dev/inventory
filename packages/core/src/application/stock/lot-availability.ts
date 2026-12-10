@@ -192,8 +192,9 @@ export class LotAvailabilityQueries {
    *
    * Una reserva que nombra lote se imputa a **ese** lote, cruce la ubicacion que cruce: el lote es lo
    * que se eligio y la ubicacion no lo cambia. Lo comprometido que no nombra lote se reparte por
-   * FIFO, sin pasar la fisica de cada lote; lo que no entra en ninguno sigue contando en el total del
-   * par y se informa como la parte sin lote, que es la unica entrada que puede existir sin fisica.
+   * FIFO, con el tope de lo que cada lote tiene libre —su fisica menos lo que ya le imputo una
+   * reserva con lote—; lo que no entra en ninguno sigue contando en el total del par y se informa
+   * como la parte sin lote.
    *
    * La fisica de un lote suma sus ubicaciones: el reparto es entre lotes, y la ubicacion es donde
    * esta, no otra identidad que repartir.

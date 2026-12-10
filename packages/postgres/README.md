@@ -151,6 +151,14 @@ Un `snapshot` **sin** `exclusive` no bloquea: dos ventanas de lectura concurrent
 entre sí. El costo de la exclusión es que una reconstrucción bloquea las escrituras —y las lecturas—
 de esas dos tablas mientras dura.
 
+**La ventana no es una época.** La `version` es la cuenta de escrituras que la reconstrucción
+recalcula, así que después de reconstruir un escritor que leyó la versión `N` antes sigue con `N + 1`
+en la mano y `saveMany` lo acepta: la fila quedó en `N` porque la historia es la misma y la
+reconstrucción contó los mismos movimientos, y su cantidad vieja reemplaza a la reconstruida. La
+ventana frena escritores concurrentes, no a un lector que leyó antes y escribe después; cerrarlo
+pediría una época —un valor que cambie en cada reconstrucción y que la escritura tenga que nombrar—,
+y hoy no existe (ver [Límites conocidos](#límites-conocidos)).
+
 ## La base
 
 `schema.sql` es la única fuente de verdad y **no hay migraciones**: la base no guarda nada que no se
@@ -339,7 +347,7 @@ resuelve los nombres, y sin `usage` en las secuencias no puede insertar. Si `pub
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
 motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
-recién aplicado en cada caso. Son **15 suites y 113 pruebas**, más las 8 del lector del esquema y las 8
+recién aplicado en cada caso. Son **15 suites y 116 pruebas**, más las 8 del lector del esquema y las 8
 de la fachada:
 
 | Área | Suites | Archivo |
@@ -373,7 +381,7 @@ la excepción que no toca la base: comprueba el corte de `schema/` y el lector q
 | `WarehouseReader` · `WarehouseWriter` | `warehouse` | `insert` responde `idTaken` con la fila guardada, no con la intentada; `delete` responde si borró. |
 | `LocationReader` · `LocationWriter` · `LocationDirectory` | `location` | El almacén de una ubicación no se muda: `update` solo toca segmentos y el código derivado. `listByWarehouse` pagina por `limit`/`offset` y `listByWarehouseAfter` por keyset, las dos en orden de `id` —el mismo, para que den el mismo recorrido—; en la de cursor un cursor que no existe falla con `UnknownLocationCursorError` en vez de responder una página vacía. `existsIn` es falso si el par no coincide. |
 | `MovementReader` · `MovementWriter` | `movement` | `list` y `listAfter` en orden de `recorded_seq`, el segundo como rango desde el cursor, así que la página no se pasea por el índice; `findByArticle` estable entre páginas; la repetición no pisa el hecho guardado. |
-| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `findByArticle` pagina por `limit`/`offset` y `findByArticleAfter` por keyset, las dos en orden de almacén, lote y ubicación con los nulos primero —el mismo, para que den el mismo recorrido—, y en la de cursor un cursor que no existe falla con `UnknownStockCursorError` en vez de responder una página vacía; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; la columna `version` es la cuenta de escrituras y `saveMany` compara y escribe en un solo statement —acepta la escritura solo si el valor previo de la clave, la fila o la ausencia, es `version - 1`, y la que no continúa rechaza el lote entero con `StockVersionConflictError`—, mientras `replaceAll` deja exactamente lo que recibió, versiones incluidas, porque la reconstrucción es dueña del valor que escribe. |
+| `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `findByArticle` pagina por `limit`/`offset` y `findByArticleAfter` por keyset, las dos en orden de almacén, lote y ubicación con los nulos primero —el mismo, para que den el mismo recorrido—, y en la de cursor un cursor que no existe falla con `UnknownStockCursorError` en vez de responder una página vacía; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; la columna `version` es la cuenta de escrituras y `saveMany` compara y escribe en un solo statement —acepta la escritura solo si el valor previo de la clave, la fila o la ausencia, es `version - 1`, y la que no continúa rechaza el lote entero con `StockVersionConflictError`, y un lote que repite una identidad la escribe en rondas, en el orden en que llega, no con un solo valor final—, mientras `replaceAll` deja exactamente lo que recibió, versiones incluidas, porque la reconstrucción es dueña del valor que escribe. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`, y las `expired` solo cuando la bandera `includeExpired` las pide —el índice del par activo sirve al camino por defecto, no a ese—; `updateStatus` responde si el id existe, no si cambió. |
 | `LotArrivalReader` | `movement` | `firstEntryOrder` responde el `min(recorded_seq)` del **primer ingreso** de cada identidad —artículo, almacén y lote, con la ubicación afuera—, cruzando `destination_lot_id` con `is not distinct from` para no perder el ingreso sin lote; una identidad sin historial no aparece en la respuesta, y el instante de la secuencia viaja como número y no como el texto del `bigint`. |
@@ -453,6 +461,18 @@ regla del puerto, aplicada en un solo lugar. `replaceAll` usa el mismo upsert **
 porque la reconstrucción es dueña de la versión que calculó, y por eso su camino no paga la
 comparación.
 
+**Un lote que repite una identidad se escribe en rondas, en el orden en que llega.** Un `insert … on
+conflict` no puede tocar la misma fila dos veces en un statement —Postgres responde `21000`—, y desde
+que la fila lleva `version` tampoco alcanza con quedarse con la última aparición de cada identidad:
+cada una continúa la versión que dejó la anterior, así que la última sola rechazaba un lote correcto
+—versiones `1` y `2` sobre una identidad nueva se colapsaban en `2` sobre una fila ausente— y dejaba
+pasar el conflicto que el llamador había escrito —dos apariciones con la misma versión, de las que
+sobrevivía una—. `saveMany` agrupa las apariciones de cada identidad y emite un statement por
+posición: el primero lleva la primera aparición de cada identidad, el segundo la segunda, y así. Cada
+statement toca identidades distintas y las versiones se comparan ronda por ronda, como las mandó el
+llamador. `replaceAll` sí se queda con la última aparición: borra primero y escribe el valor final,
+así que el orden de una identidad repetida no cambia nada ahí.
+
 ## Límites conocidos
 
 - **El conflicto sin fila no tiene respuesta en el puerto.** `PgWarehouseWriter`, `PgLocationWriter`
@@ -473,6 +493,12 @@ comparación.
   que construir antes de probar (`pnpm build && pnpm test`).
 - **No hay migraciones ni Docker.** Un cambio de esquema es un `schema.sql` nuevo y una base nueva;
   cambiar el esquema con datos adentro no es un caso de uso de este paquete.
+- **La versión no es una época, y la reconstrucción tampoco.** `saveMany` compara la versión guardada,
+  pero la reconstrucción no compara: recalcula la cuenta desde el historial, así que una escritura
+  que salió de una lectura anterior a una reconstrucción se acepta si su versión coincide con la que
+  la reconstrucción calculó, y su cantidad vieja pisa la reconstruida. La ventana exclusiva no lo
+  cierra, porque frena escritores y no a un lector que ya leyó. Cerrarlo pediría una época, que hoy
+  no existe.
 - **La versión defiende `saveMany`, no la tabla.** Un `UPDATE` directo sobre `stock`, o cualquier
   escritura que no pase por `PgStockRepository`, no compara la columna `version`: la defensa es del
   puerto y el adaptador la aplica en su propio camino de escritura.

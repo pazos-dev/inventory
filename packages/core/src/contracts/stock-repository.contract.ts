@@ -481,6 +481,78 @@ export function stockRepositoryContract({
     equal(found[0]?.version, 0);
   });
 
+  test('stock repository writes a batch that repeats a new identity at consecutive versions', async () => {
+    const repository = await createRepository();
+
+    // La ausencia cuenta como cero, asi que la primera aparicion lleva uno y la segunda dos: el lote
+    // se escribe en orden y cada aparicion continua la version que dejo la anterior.
+    await repository.saveMany([
+      atVersion(stock(article, first, lot, 5), 1),
+      atVersion(stock(article, first, lot, 9), 2),
+    ]);
+    const found = await repository.findMany([key(article, first, lot)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 9);
+    equal(found[0]?.version, 2);
+  });
+
+  test('stock repository rejects a batch that repeats an identity at the same version', async () => {
+    const repository = await createRepository();
+
+    // La segunda aparicion lleva la version que la primera ya escribio: si se escribieran de a una,
+    // la segunda no continuaria la fila. El lote se rechaza y no queda nada guardado.
+    const thrown = await failureOf(
+      repository.saveMany([stock(article, first, lot, 5), stock(article, first, lot, 9)]),
+    );
+
+    ok(thrown instanceof StockVersionConflictError);
+    equal(thrown.name, 'StockVersionConflictError');
+    equal(thrown.key.articleId.value, article.value);
+    equal(thrown.key.warehouseId.value, first.value);
+    equal(thrown.key.lotId?.value, lot.value);
+    equal(thrown.version, 1);
+
+    const found = await repository.findMany([key(article, first, lot)]);
+    equal(found.length, 0);
+  });
+
+  test('stock repository rejects the whole batch when a stale stock shares it with a repeated identity', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([
+      atVersion(stock(article, first, lot, 11), 2),
+      atVersion(stock(article, first, otherLot, 13), 2),
+    ]);
+
+    // La identidad repetida continuaria su fila dos veces (2 -> 3 -> 4) y la de al lado no (lleva 4
+    // sobre una fila en 2). Ninguna de las tres se escribe: media escritura dejaria el lote aplicado
+    // a medias, y el rechazo nombra la clave que de verdad no continuaba.
+    const thrown = await failureOf(
+      repository.saveMany([
+        atVersion(stock(article, first, lot, 21), 3),
+        atVersion(stock(article, first, lot, 23), 4),
+        atVersion(stock(article, first, otherLot, 25), 4),
+      ]),
+    );
+
+    ok(thrown instanceof StockVersionConflictError);
+    equal(thrown.key.lotId?.value, otherLot.value);
+    equal(thrown.version, 4);
+    equal(thrown.storedVersion, 2);
+
+    const found = await repository.findMany([
+      key(article, first, lot),
+      key(article, first, otherLot),
+    ]);
+    equal(
+      found
+        .map((saved) => `${saved.lotId?.value}|${saved.quantity.value}|${saved.version}`)
+        .sort()
+        .join('|'),
+      [`${lot.value}|11|2`, `${otherLot.value}|13|2`].sort().join('|'),
+    );
+  });
+
   test('stock repository replaces the stored stocks with the versions it is given, without comparing', async () => {
     const repository = await createRepository();
     await repository.replaceAll([atVersion(stock(article, first, lot, 11), 2)]);

@@ -166,31 +166,67 @@ function createStockRepository(initial = []) {
     }
   };
 
+  /** Las apariciones de cada identidad, en el orden del lote, una ronda por posicion. */
+  const roundsOf = (batch) => {
+    const occurrences = new Map();
+
+    for (const stock of batch) {
+      const identity = key(stock);
+      const seen = occurrences.get(identity);
+
+      if (seen === undefined) {
+        occurrences.set(identity, [stock]);
+        continue;
+      }
+
+      seen.push(stock);
+    }
+
+    const rounds = [];
+
+    for (const seen of occurrences.values()) {
+      seen.forEach((stock, index) => {
+        rounds[index] ??= [];
+        rounds[index].push(stock);
+      });
+    }
+
+    return rounds;
+  };
+
   /**
    * El invariante del puerto: la version que trae cada existencia continua la guardada, y la
    * ausencia cuenta como cero, asi que la primera escritura lleva uno. Un lote con una escritura
    * vieja no escribe ninguna de sus existencias.
+   *
+   * Un lote puede repetir una identidad y se escribe en orden, asi que el doble arma las mismas
+   * rondas que el adaptador —la primera aparicion de cada identidad, despues la segunda— y escribe
+   * sobre una copia: el rechazo de cualquier ronda no deja la anterior aplicada.
    */
   const saveMany = async (batch) => {
-    const distinct = new Map(batch.map((stock) => [key(stock), stock]));
+    const staged = new Map(stocks);
 
-    for (const stock of distinct.values()) {
-      const stored = stocks.get(key(stock));
+    for (const round of roundsOf(batch)) {
+      for (const stock of round) {
+        const stored = staged.get(key(stock));
 
-      if (stored === undefined) {
-        if (stock.version !== 1) {
-          throw StockVersionConflictError.withoutRow(keyOfStock(stock), stock.version);
+        if (stored === undefined) {
+          if (stock.version !== 1) {
+            throw StockVersionConflictError.withoutRow(keyOfStock(stock), stock.version);
+          }
+        } else if (stored.version !== stock.version - 1) {
+          throw StockVersionConflictError.stale(keyOfStock(stock), stock.version, stored.version);
         }
 
-        continue;
-      }
-
-      if (stored.version !== stock.version - 1) {
-        throw StockVersionConflictError.stale(keyOfStock(stock), stock.version, stored.version);
+        staged.set(key(stock), stock);
       }
     }
 
-    await write([...distinct.values()]);
+    stocks.clear();
+
+    for (const [identity, stock] of staged) {
+      stocks.set(identity, stock);
+    }
   };
 
   /** Las existencias del articulo que el filtro deja pasar, en el orden del contrato. */
