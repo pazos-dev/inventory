@@ -8,8 +8,9 @@ import type { ReservationReader } from '../reservation/index.js';
 import { totalQuantity } from '../shared/quantity-total.js';
 import type { Page, PageQuery } from '../shared/index.js';
 import { PaginationRules } from '../shared/pagination/rules.js';
-import { availableLevel, type StockLevels } from './levels.js';
-import type { StockFilter, StockKey, StockPair, StockReader } from './ports.js';
+import { AvailabilityQueries } from './availability.js';
+import type { StockLevels } from './levels.js';
+import type { StockFilter, StockKey, StockReader } from './ports.js';
 
 /**
  * El articulo llega como texto y los filtros son opcionales.
@@ -210,27 +211,15 @@ export class StockQueries {
   /**
    * Los tres niveles de un par articulo + almacen: lo fisico, lo reservado y lo disponible.
    *
-   * Es una lectura, no una transaccion: una `findByPairs` y una `findActiveFor` para el mismo
-   * par. La fisica suma todas las existencias del par —todos los lotes y ubicaciones— y la reservada
-   * suma todas las reservas activas del par, aunque nombren un lote o una ubicacion: la reserva es
-   * del par, asi que una reserva con lote bloquea el par entero.
-   *
-   * La disponible se deriva de las dos —nunca se guarda— y se recorta en cero para mostrar. El par
-   * sin existencias responde cero en los tres niveles.
+   * Es la misma pregunta que `AvailabilityQueries.byPair`, sin bandera de vencidas, y delega en ella
+   * para que la resta y el recorte en cero se escriban una sola vez. La reserva es del par, asi que
+   * una reserva con lote bloquea el par entero; el reparto por lote no se responde aca.
    */
   static async levels(
     stocks: StockReader,
     reservations: ReservationReader,
     pair: { articleId: string; warehouseId: string },
   ): Promise<StockLevels> {
-    const key: StockPair = {
-      articleId: new ArticleId(pair.articleId),
-      warehouseId: new WarehouseId(pair.warehouseId),
-    };
-
-    const physical = totalQuantity(await stocks.findByPairs([key]));
-    const reserved = totalQuantity(await reservations.findActiveFor([key]));
-
-    return { physical, reserved, available: availableLevel(physical, reserved) };
+    return new AvailabilityQueries(stocks, reservations).byPair(pair);
   }
 }

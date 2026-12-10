@@ -1,6 +1,7 @@
 import type {
   ReservationId,
   ReservationReader,
+  ReservationReadOptions,
   ReservationStatus,
   StockPair,
 } from '@pazos-dev/inventory-core';
@@ -63,19 +64,24 @@ export class PgReservationReader implements ReservationReader {
     return row === undefined ? null : toReservation(row);
   }
 
-  async findActiveFor(pairs: readonly StockPair[]): Promise<readonly Reservation[]> {
+  async findActiveFor(
+    pairs: readonly StockPair[],
+    options?: ReservationReadOptions,
+  ): Promise<readonly Reservation[]> {
     if (pairs.length === 0) {
       return [];
     }
 
     // Los estados finales no comprometen existencia, y el par se cruza por lote, ubicacion y
-    // referencia: sumar lo comprometido es cosa de quien pregunta.
+    // referencia: sumar lo comprometido es cosa de quien pregunta. La vencida cuenta solo si la
+    // piden: sigue apartando mercaderia hasta que alguien la libere.
     const company = this.#session.requireCompany();
+    const statuses = options?.includeExpired === true ? ['active', 'expired'] : ['active'];
 
     const { rows } = await this.#session.query<ReservationRow>(
       `${SELECT_RESERVATION}
         where company_id = $1
-          and status = 'active'
+          and status = any($4::text[])
           and exists (
             select 1
             from unnest($2::text[], $3::text[]) as asked (article_id, warehouse_id)
@@ -86,6 +92,7 @@ export class PgReservationReader implements ReservationReader {
         company.value,
         pairs.map((pair) => pair.articleId.value),
         pairs.map((pair) => pair.warehouseId.value),
+        statuses,
       ],
     );
 
