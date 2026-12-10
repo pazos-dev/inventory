@@ -16,6 +16,38 @@ La diferencia entre las dos tablas, sobre el mismo Postgres y los mismos datos, 
 cuesta arriba del adaptador. La comparación solo vale si la carga es la misma: por eso las dos
 modalidades comparten los flags, el sembrador, el muestreo de identidades y el driver.
 
+## La empresa
+
+El esquema es de varias empresas y el bench mide **una**: `BENCH`. La empresa es el alcance de la
+instancia del motor —se entrega una sola vez, al armarlo, `InventoryDb.connect(config, BENCH)`— y no
+viaja en cada llamada, así que el modo `engine` no tiene dónde declarar otra. El id es estable y vive
+en `bench/src/database.mjs`: lo escribe la siembra en `warehouse`, `location`, `movement` y `stock`, lo
+lleva el SQL del modo `direct` como primer predicado igual que el adaptador (`where stock.company_id =
+$1`), y lo usa la reconstrucción, cuyas dependencias salen de la fachada ya armada con la empresa
+(`InventoryDb.stockRebuildDependencies()`). La base del bench guarda solo esa empresa, así que el
+muestreo de identidades y los conteos de la siembra la leen entera: los que llevan el filtro son las
+consultas que se miden, porque son las del adaptador.
+
+El esquema aísla por esa columna: las seis tablas llevan `company_id text not null` y la empresa va
+adelante en la clave de todas —`(company_id, id)` en `warehouse`, `location`, `movement` y
+`reservation`, `(company_id, article_id, warehouse_id)` en `stock_minimum`, y el único
+`nulls not distinct` de `stock` sobre `(company_id, article_id, warehouse_id, lot_id, location_id)`—, y
+cada una tiene RLS con `using (company_id = current_company())`. La base del bench se conecta como
+dueña de las tablas, que **no** queda sujeta a las políticas (`enable` y no `force`); lo que el bench
+mide es el aislamiento de las consultas, que filtran por su cuenta. Que una empresa no vea las filas de
+otra lo prueba la suite de aislamiento (`packages/postgres/tests/isolation.test.mjs`), que consulta con
+el rol de la aplicación —no con el dueño, a quien RLS no alcanza—, no el bench.
+
+**Reconstruir todas las empresas es una operación de mantenimiento, no una corrida del bench.** La que
+se mide con `--ops=rebuild` es la de su empresa: corre con el alcance normal del motor, así que solo
+alcanza sus filas y su ventana exclusiva no frena a las demás. La global enumera las empresas de
+`warehouse` y reconstruye cada una con su alcance, y para eso necesita una conexión que no esté sujeta
+a RLS: la dueña de las tablas. El bench no la usa ni la mide.
+
+**Los números de este documento son históricos**: se midieron antes del cambio de multiempresa, sobre
+un esquema sin `company_id`. Cada consulta lleva ahora un predicado más —la empresa adelante de la
+clave—, así que las tablas y los ejemplos de abajo no son una comparación contra lo que esta rama mide.
+
 ## Puesta en marcha
 
 El bench importa los paquetes del workspace por su `exports`, que apuntan a `dist/`. Antes de correrlo
@@ -113,8 +145,9 @@ Operaciones por modalidad:
 | `engine` | `get` (una existencia por `StockQueries.get`), `levels` (un par por `StockQueries.levels`), `register-in` (compra por `MovementCommands.register`), `register-out` (venta por el mismo caso de uso), `register-transfer` (traslado entre dos ubicaciones del mismo almacén), `rebuild` (`StockRebuild.run`) |
 
 `rebuild` es la única operación que **no** corre por defecto en `engine`: tarda segundos en vez de
-milisegundos, toma las tablas del historial y su proyección en exclusiva, y su latencia arruinaría los
-percentiles de las demás. Se pide con `--ops=rebuild` —sola, o junto a otras— y se reporta aparte (ver
+milisegundos, toma la ventana exclusiva de la empresa del bench —bloqueo de asesoramiento, no `lock
+table`—, y su latencia arruinaría los percentiles de las demás. Se pide con `--ops=rebuild` —sola, o
+junto a otras— y se reporta aparte (ver
 [Reconstrucción de existencias](#reconstrucción-de-existencias)). Sin `--movements` no se puede medir:
 reconstruir un historial vacío deja la tabla de existencias vacía, y el bench lo rechaza.
 
@@ -409,10 +442,15 @@ pnpm --filter bench run load -- --mode=engine --rows=200000 --movements=200000 -
 
 La operación corre `StockRebuild.run` del core con los puertos reales del adaptador:
 `PgMovementReader` como historial, `PgStockRepository` como proyección y `PgUnitOfWork` como
-transacción, con el `lock table movement, stock in access exclusive mode` que la reconstrucción pide.
-Nada del camino es un doble; lo único que agrega el bench es un envoltorio sobre el lector que cuenta
-las llamadas a `listAfter` (`bench/src/rebuild.mjs`), porque **ese es el número de la decisión**: la
-reconstrucción pagina por keyset con página de 1000 y cada viaje es un rango del índice.
+transacción, que es lo que devuelve `InventoryDb.stockRebuildDependencies()` sobre la fachada ya armada
+con la empresa del bench. La exclusión que la reconstrucción pide —`{ isolation: 'snapshot',
+exclusive: true }`— no se traduce en un `lock table movement, stock in access exclusive mode`, sino en
+el bloqueo de asesoramiento **de esa empresa**: es la ventana que este cambio acotó, y el `lock table`
+quedó solo para el alcance de sistema —una unidad de trabajo exclusiva sin empresa, la que bloquea las
+tablas del historial y su proyección—, que el bench no usa. Nada del camino es un doble; lo único que
+agrega el bench es un envoltorio sobre el lector que cuenta las llamadas a `listAfter`
+(`bench/src/rebuild.mjs`), porque **ese es el número de la decisión**: la reconstrucción pagina por
+keyset con página de 1000 y cada viaje es un rango del índice.
 
 No entra en la tabla de percentiles: no es una llamada de petición y respuesta que se repita hasta una
 cuota, es una operación de mantenimiento que lee el historial entero una vez y termina. Se reporta
@@ -585,11 +623,11 @@ con diez trabajadores y acá el motor completo sobre un lector falso tarda 0,007
   `--reseed` o cambiar `--rows`.
 - **Una mezcla con salidas necesita `--quantity`.** Sin él, la siembra de 1 a 500 se queda corta y la
   corrida mide rechazos por existencia insuficiente: el bench los reporta como errores, no los esconde.
-- **`rebuild` también escribe, y más**: reemplaza la tabla de existencias entera adentro de una
-  transacción con las tablas bloqueadas en exclusiva. El conteo no cambia y lo escrito es lo que el
-  historial produce, pero el borrado y la reinserción dejan tuplos muertos: la base del millón pasó de
-  448 MB a 522 MB después de una reconstrucción. Sembrar un millón de existencias y un millón de
-  compras tardó 93,1 s y ocupó 448 MB en el `tmpfs` del clúster descartable.
+- **`rebuild` también escribe, y más**: reemplaza las existencias de su empresa —todas las del bench—
+  adentro de una transacción con la ventana exclusiva de esa empresa tomada, y el conteo no cambia
+  porque lo escrito es lo que el historial produce. El borrado y la reinserción dejan tuplos muertos: la
+  base del millón pasó de 448 MB a 522 MB después de una reconstrucción. Sembrar un millón de
+  existencias y un millón de compras tardó 93,1 s y ocupó 448 MB en el `tmpfs` del clúster descartable.
 - **Los números de `register-in`, `register-out` y `register-transfer` son optimistas**: el clúster
   descartable corre con `fsync=off` y `synchronous_commit=off`. Un clúster con durabilidad real va a
   mostrar p50 y p99 más altos. Además, la serie de movimientos mezclados se corrió con la máquina

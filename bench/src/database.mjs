@@ -10,6 +10,16 @@ const BENCH_DATABASE = process.env.INVENTORY_BENCH_DATABASE ?? 'inventory_bench'
 const SAFE_NAME = /^[a-z_][a-z0-9_]*$/i;
 
 /**
+ * La empresa que simula el bench: una sola, y siempre la misma.
+ *
+ * El id es estable porque la siembra se saltea cuando el conteo de filas ya coincide: una empresa
+ * nueva por corrida sembraria filas que nadie vuelve a leer y dejaria la base creciendo sin medir
+ * nada. Todo lo que el bench escribe la lleva y el SQL del modo `direct` filtra por ella, igual que
+ * el adaptador.
+ */
+export const BENCH_COMPANY = 'BENCH';
+
+/**
  * La URL de la base del bench.
  *
  * Con `BENCH_DATABASE_URL` se usa tal cual —quien la define ya sabe cual es su base descartable—.

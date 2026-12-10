@@ -1,7 +1,7 @@
 import { InventoryDb } from '@pazos-dev/inventory-postgres';
 
 import { UsageError, help, parseArgs, resolveOptions } from '../src/args.mjs';
-import { benchDatabaseUrl, databaseSize, openPool } from '../src/database.mjs';
+import { benchDatabaseUrl, BENCH_COMPANY, databaseSize, openPool } from '../src/database.mjs';
 import { directOperations } from '../src/direct.mjs';
 import { runLoad } from '../src/driver.mjs';
 import { engineOperations } from '../src/engine.mjs';
@@ -71,14 +71,19 @@ async function main(argv) {
         operations: driven,
       });
     } else {
-      db = InventoryDb.connect({
-        connectionString: url,
-        max: poolSize,
-        // La reconstruccion pagina por keyset, asi que ninguna lectura se pasea por el indice; lo que
-        // puede pasarse del default de 30 s del adaptador es la escritura entera de la proyeccion en un
-        // millon de filas, y cortarla mediria el timeout, no la reconstruccion.
-        ...(rebuild ? { statement_timeout: 120_000 } : {}),
-      });
+      db = InventoryDb.connect(
+        {
+          connectionString: url,
+          max: poolSize,
+          // La reconstruccion pagina por keyset, asi que ninguna lectura se pasea por el indice; lo que
+          // puede pasarse del default de 30 s del adaptador es la escritura entera de la proyeccion en un
+          // millon de filas, y cortarla mediria el timeout, no la reconstruccion.
+          ...(rebuild ? { statement_timeout: 120_000 } : {}),
+        },
+        // La empresa es el alcance del motor y se entrega una sola vez, al armarlo. El bench simula
+        // una sola, la misma que siembra y por la que filtra el modo `direct`.
+        BENCH_COMPANY,
+      );
 
       if (rebuild) {
         // Una sola operacion en la corrida es la reconstruccion: `--iterations` pasa a ser cuantas
