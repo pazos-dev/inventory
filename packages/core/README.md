@@ -236,6 +236,30 @@ Por eso acá no hay `Article`, `Sku`, `UnitOfMeasure`, alta de artículos ni sug
 artículo manipulado desde el inventario sería una segunda fuente de verdad sobre el mismo código, y
 el historial de existencias quedaría indexado por un dato que el catálogo puede recodificar.
 
+### La empresa: el alcance del motor
+
+La empresa también es una **referencia externa**, como el artículo: el inventario no define la empresa,
+su razón social ni su ciclo de vida, y no mantiene el catálogo de empresas. Guarda `CompanyId` —un
+texto recortado y no vacío, con las mismas reglas que `ArticleId`: recorta, rechaza vacío, se congela y
+compara por texto— y su error es `InvalidCompanyIdError`.
+
+**Y es el alcance de la instancia del motor, no un dato del hecho.** Se entrega una sola vez, al armar
+el motor que habla con la base —en el adaptador de PostgreSQL, `InventoryDb.connect(config, company)` o
+`fromPool(pool, company)`—, y todo lo que esa instancia lee y escribe es de esa empresa. Ni el DTO, ni
+el puerto, ni la entidad, ni la firma de un caso de uso llevan `companyId`: quien llama no puede
+declarar una empresa distinta de la del motor que está usando, porque no hay dónde declararla. Lo que
+el core recibe sigue siendo lo mismo que antes —un almacén, un movimiento, una existencia— y la
+empresa no aparece en ninguna de sus firmas.
+
+**El aislamiento vive en el adaptador, no en el dominio.** El dominio no puede saber que una fila es de
+otra empresa: no tiene repositorios, y una comprobación por entidad repetiría en cada caso de uso lo
+que el adaptador ya garantiza. El adaptador arma sus puertos con el alcance de la instancia, filtra por
+la empresa en cada consulta y deja que la base cierre el paso —en PostgreSQL, una columna compartida
+`company_id` con una política de fila por empresa—. Por eso ninguna suite de contrato cambió de firma:
+un motor acotado a una empresa implementa los mismos puertos que uno de una sola. La contracara es que
+**un caso de uso no alcanza dos empresas a la vez**, y no hace falta: los invariantes del inventario
+—existencia, mínimo, reserva— viven dentro de una.
+
 ### Jerarquía de errores
 
 Cada entidad expone **una sola clase de error** con constructores nombrados: un import por entidad,
@@ -245,6 +269,7 @@ y `error.name` conserva el caso concreto.
 DomainError                    shared/errors — atrapa cualquier error de negocio
 ├── QuantityError              → InvalidQuantityError
 ├── ArticleIdError             → InvalidArticleIdError
+├── CompanyIdError             → InvalidCompanyIdError
 ├── WarehouseError             → InvalidWarehouseIdError, InvalidWarehouseNameError
 ├── LocationError              → InvalidLocationIdError, EmptyLocationSegmentsError,
 │                                TooManyLocationSegmentsError, LocationSegmentSeparatorError
@@ -305,8 +330,8 @@ después actuar.
 
 ### Decisiones tomadas
 
-- **Objetos de valor con igualdad propia** (`ArticleId`, `WarehouseId`, `MovementId`, `LotId`,
-  `Quantity`):
+- **Objetos de valor con igualdad propia** (`ArticleId`, `CompanyId`, `WarehouseId`, `MovementId`,
+  `LotId`, `Quantity`):
   comparan por valor y se congelan al construirse, en vez de viajar como texto suelto.
 - **Normalización en el borde**: las identidades se recortan para que dos cargas del mismo código
   se refieran al mismo objeto. La normalización del SKU (mayúsculas) y de la unidad de medida
@@ -363,6 +388,17 @@ después actuar.
 - **La reserva se consume con el movimiento, no después**: la salida y el cambio de estado van en la
   misma unidad de trabajo, así no existe el estado intermedio «existencia descontada y reserva
   todavía activa», que dejaría el par sobre-comprometido y haría fallar la siguiente venta sin motivo.
+- **La empresa es el alcance de la instancia, no un dato del hecho**: se entrega al armar el motor y no
+  viaja en el DTO, el puerto ni la entidad. Es la diferencia entre «el pedido dice de qué empresa es»
+  —donde quien llama puede mentir o equivocarse— y «este motor es de esta empresa», donde no hay nada
+  que declarar. Por eso el aislamiento no agregó ni un parámetro a las firmas del core.
+- **`CompanyId` es una referencia externa**, igual que `ArticleId`: el inventario guarda la clave y no
+  el catálogo. El formato del código y su unicidad son del motor de empresas; acá solo hay recorte y
+  rechazo de vacío. Como la empresa es parte de la identidad, `ALM-1` es un código de cada empresa y no
+  del sistema: dos empresas pueden usarlo y son dos almacenes distintos.
+- **El aislamiento es del adaptador**: el dominio no ve empresas ni puede compararlas, y el puerto no
+  cambia de forma. El adaptador filtra por su alcance en cada consulta y la base lo respalda con una
+  política de fila, porque una consulta que se olvide del filtro no puede devolver de más.
 
 ## Capa de aplicación
 
@@ -649,6 +685,24 @@ hasta ahí —datos corruptos, no un saldo negativo válido—, falla con `Incon
 no escribe nada; el error lleva el `movementId` del movimiento que rompió la historia y conserva como
 `cause` el `InsufficientStockError` del dominio.
 
+**Dos operaciones, no una.** Con la empresa como alcance, reconstruir es una cosa por empresa y otra
+—de mantenimiento— por la base entera. El caso de uso no cambió: `StockRebuild.run` no recibe ninguna
+empresa, porque el alcance ya lo llevan los puertos que se le inyectan.
+
+- **Por empresa**, que es la reconstrucción de siempre: `StockRebuild.run` con el alcance de la
+  instancia solo alcanza las filas de esa empresa, y su ventana exclusiva es la de esa empresa —un
+  bloqueo de asesoramiento que la reconstrucción toma en exclusivo y que todo lo que escribe el
+  historial o la proyección toma en compartido—, así que no frena a las demás, que no tienen nada que
+  ver con esta reconstrucción. En una base de una sola empresa es exactamente la operación de antes.
+- **Global de sistema**, que enumera las empresas que hay y reconstruye cada una con su alcance, con el
+  mismo `StockRebuild.run` y en su propia transacción. No hay atomicidad entre empresas y no hace
+  falta: ninguno de los invariantes del inventario cruza dos, y la reconstrucción de cada una es
+  consistente por sí misma. Una empresa que falla deja reconstruidas las anteriores y sin tocar las
+  siguientes, y quien llamó se entera por el rechazo. La enumeración la hace una conexión que no está
+  sujeta a las políticas de la base —en PostgreSQL, la dueña de las tablas o un rol con `bypassrls`—, y
+  esa operación no está en el core: es del adaptador, que además rechaza pedirla desde una instancia
+  acotada a una empresa en vez de no hacer nada en silencio (§Pendiente).
+
 ### Reservas: comandos y consultas
 
 `ReservationCommands` crea, libera y consume reservas; `ReservationQueries` las lee. Cada caso de uso
@@ -729,7 +783,7 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
 
 | Ruta | Contenido |
 | --- | --- |
-| `src/domain/shared/value-objects/` | `Quantity`, la cantidad compartida, y `ArticleId`, la referencia al artículo del catálogo |
+| `src/domain/shared/value-objects/` | `Quantity`, la cantidad compartida, `ArticleId`, la referencia al artículo del catálogo, y `CompanyId`, la referencia a la empresa |
 | `src/domain/stock/value-objects/` | `LotId`, la referencia al lote que declara quien registra el movimiento |
 | `src/domain/shared/errors/` | `DomainError`, raíz de los errores de negocio |
 | `src/domain/shared/rules/` | Reglas reusables: texto (recorte y no-vacío), número y fecha |
@@ -749,6 +803,9 @@ pnpm test        # node --test sobre tests/**/*.test.mjs
   orden.
 - Idempotencia entre procesos: el core decide la repetición adentro de la transacción, pero el índice
   único sobre el id del movimiento y la traducción del conflicto son del adaptador.
+- Reconstrucción global: enumerar las empresas y reconstruir cada una no es un caso de uso del core
+  —ningún invariante cruza dos empresas—, así que vive en el adaptador, junto con la conexión de
+  mantenimiento que hace falta para enumerarlas. Otro motor resuelve esa enumeración a su manera.
 - Actualización perdida entre movimientos distintos sobre la misma existencia: `Stock` no lleva
   versión, así que dos movimientos concurrentes que tocan el mismo par leen y escriben cantidades
   absolutas. El core pide el bloqueo con `stocks.lockByPairs(pairs)` —adentro de la transacción y
