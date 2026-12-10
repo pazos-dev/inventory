@@ -139,3 +139,10 @@ contrato que estaba en rojo y ahora pasa como evidencia de la ultima correccion.
 **L10** — «a ya si es milti empresa»: el catalogo de articulos es multiempresa. Cierra S10: el puerto
 `ArticleCatalog` declara su empresa, la fachada rechaza el catalogo de otra (`CatalogScopeMismatchError`)
 al armar las dependencias, la suite de contrato lo exige y `isolation.test.mjs` prueba el rechazo.
+
+**L11** — Entrega: rama `feat/multiempresa` pusheada y PR #4 abierta contra `master`
+(https://github.com/pazos-dev/inventory/pull/4). Corte de entrega elegido: una PR con los diez commits
+por capa —schema y vocabulario, indice del historial, alcance del motor, suites de contrato, suites de
+aislamiento, bench, documentacion, correccion de `replaceAll`, catalogo acotado— avisando el tamano en
+el cuerpo. Queda sin firma del validador dirigido el delta de `replaceAll` (L9) y sin provisionar el rol
+de aplicacion que hace efectiva la politica de RLS.
