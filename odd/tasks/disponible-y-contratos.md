@@ -75,7 +75,7 @@ un esquema nuevo y una base nueva.
 | --- | --- | --- | --- |
 | T1 | S1 | Cursor en el listado de ubicaciones + indice `(company_id, warehouse_id, id)` (#5, #6) | `feat(core,postgres)!: pagina el listado de ubicaciones por keyset` |
 | T2 | S2 | Cursor en la lectura de existencias por articulo | `feat(core,postgres)!: pagina las existencias por articulo` |
-| T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expone el disponible calculado` |
+| T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expose the computed available quantity` (`c01f24a`) |
 | T4 | S5 | Asignacion FIFO por lote + puerto del orden de ingreso | `feat(core,postgres): imputa lo reservado por FIFO de lote` |
 | T5 | S6 | `version` en `stock`, conflicto con nombre propio, rebuild | `feat(core,postgres)!: versiona la existencia contra la actualizacion perdida` |
 
