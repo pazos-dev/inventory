@@ -61,6 +61,21 @@ export class PgSession {
   }
 
   /**
+   * Si la transaccion en curso tiene la ventana de su empresa en exclusiva: la de una reconstruccion.
+   *
+   * Lo consulta quien necesita la garantia gruesa —el bloqueo de tabla— solo cuando no la tiene, que es
+   * el caso de una llamada suelta dentro de la transaccion de otro.
+   */
+  get exclusive(): boolean {
+    return this.#open.getStore()?.exclusive === true;
+  }
+
+  /** Si hay una transaccion abierta en esta pila, sea de quien sea. */
+  get inTransaction(): boolean {
+    return this.#open.getStore() !== undefined;
+  }
+
+  /**
    * Consulta el canal.
    *
    * Fuera de una transaccion abre una corta: el aislamiento por empresa vive en `app.company_id`, y

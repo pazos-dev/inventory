@@ -102,22 +102,33 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
     // digan lo mismo. `transaction` se une a la que abrio quien llama, si la hay.
     const distinct = distinctByIdentity(stocks);
 
-    // `exclusive`: la reconstruccion la pide y esta escritura la hereda; llamada suelta abre la suya.
-    // Sin ventana, el borrado y la reinsercion se cruzarian con otro `replaceAll` o con un registro que
-    // tambien toma la compartida, y la proyeccion quedaria a medias. Una transaccion de afuera que no
-    // sea exclusiva la rechaza en vez de dejar pasar la carrera.
-    await this.session.transaction(
-      undefined,
-      async () => {
-        const company = this.session.requireCompany();
+    const replace = async () => {
+      const company = this.session.requireCompany();
 
-        // El borrado alcanza solo a las filas de la empresa: la reconstruccion de una no reescribe las
-        // demas, que ni siquiera ve.
-        await this.session.query('delete from stock where company_id = $1', [company.value]);
-        await this.saveMany(distinct);
-      },
-      true,
-    );
+      // El borrado alcanza solo a las filas de la empresa: la reconstruccion de una no reescribe las
+      // demas, que ni siquiera ve.
+      await this.session.query('delete from stock where company_id = $1', [company.value]);
+      await this.saveMany(distinct);
+    };
+
+    // Dentro de la ventana exclusiva —la de la reconstruccion— la reescritura la hereda.
+    if (this.session.exclusive) {
+      await this.session.transaction(undefined, replace);
+      return;
+    }
+
+    // Dentro de la transaccion de otro, que no la pidio: vuelve el bloqueo de tabla de siempre. Es la
+    // garantia gruesa y no se pierde, aunque frene a las demas empresas mientras dura.
+    if (this.session.inTransaction) {
+      await this.session.transaction(undefined, async () => {
+        await this.session.query('lock table stock in access exclusive mode');
+        await replace();
+      });
+      return;
+    }
+
+    // Suelta: abre su propia ventana exclusiva de la empresa, que es lo que una reescritura necesita.
+    await this.session.transaction(undefined, replace, true);
   }
 
   /**
