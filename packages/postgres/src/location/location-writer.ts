@@ -19,13 +19,21 @@ export class PgLocationWriter implements LocationWriter {
   }
 
   async insert(location: Location): Promise<LocationInsertion> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<LocationRow>(
       // El conflicto se pide por id: dos ubicaciones con el mismo codigo en un almacen son un error
       // del esquema, no una identidad tomada, y tienen que fallar en vez de devolver otra fila.
-      `insert into location (${LOCATION_COLUMNS}, code) values ($1, $2, $3, $4)
-       on conflict (id) do nothing
+      `insert into location (${LOCATION_COLUMNS}, code) values ($1, $2, $3, $4, $5)
+       on conflict (company_id, id) do nothing
        returning ${LOCATION_COLUMNS}`,
-      [location.id.value, location.warehouseId.value, [...location.segments], location.code],
+      [
+        company.value,
+        location.id.value,
+        location.warehouseId.value,
+        [...location.segments],
+        location.code,
+      ],
     );
 
     const [inserted] = rows;
@@ -50,18 +58,22 @@ export class PgLocationWriter implements LocationWriter {
    * viejo con el mismo id. La forma si cambia, y con ella el codigo derivado.
    */
   async update(location: Location): Promise<boolean> {
+    const company = this.#session.requireCompany();
+
     const { rowCount } = await this.#session.query(
-      'update location set segments = $2, code = $3 where id = $1',
-      [location.id.value, [...location.segments], location.code],
+      'update location set segments = $3, code = $4 where company_id = $1 and id = $2',
+      [company.value, location.id.value, [...location.segments], location.code],
     );
 
     return (rowCount ?? 0) > 0;
   }
 
   async delete(id: LocationId): Promise<boolean> {
+    const company = this.#session.requireCompany();
+
     const { rowCount } = await this.#session.query(
-      'delete from location where id = $1',
-      [id.value],
+      'delete from location where company_id = $1 and id = $2',
+      [company.value, id.value],
     );
 
     return (rowCount ?? 0) > 0;

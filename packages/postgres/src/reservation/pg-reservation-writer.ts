@@ -25,12 +25,15 @@ export class PgReservationWriter implements ReservationWriter {
   }
 
   async insert(reservation: Reservation): Promise<ReservationInsertion> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<{ id: string }>(
-      `insert into reservation (id, article_id, warehouse_id, lot_id, location_id, quantity, status, reference, expires_at)
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        on conflict (id) do nothing
+      `insert into reservation (company_id, id, article_id, warehouse_id, lot_id, location_id, quantity, status, reference, expires_at)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        on conflict (company_id, id) do nothing
         returning id`,
       [
+        company.value,
         reservation.id.value,
         reservation.articleId.value,
         reservation.warehouseId.value,
@@ -61,9 +64,11 @@ export class PgReservationWriter implements ReservationWriter {
   }
 
   async updateStatus(id: ReservationId, status: ReservationStatus): Promise<boolean> {
+    const company = this.#session.requireCompany();
+
     const { rowCount } = await this.#session.query(
-      'update reservation set status = $2 where id = $1',
-      [id.value, status],
+      'update reservation set status = $3 where company_id = $1 and id = $2',
+      [company.value, id.value, status],
     );
 
     // `rowCount` cuenta las filas encontradas, no las cambiadas: el estado que ya era el pedido

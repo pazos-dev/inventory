@@ -1,18 +1,21 @@
-import type { Stock, StockPair, StockRepository } from '@pazos-dev/inventory-core';
+import type { CompanyId, Stock, StockPair, StockRepository } from '@pazos-dev/inventory-core';
 import { pairIdentity, stockIdentity } from '@pazos-dev/inventory-core';
 
 import { PgStockReader } from './pg-stock-reader.js';
 
-const COLUMNS = '(article_id, warehouse_id, lot_id, location_id, quantity)';
+const COLUMNS = '(company_id, article_id, warehouse_id, lot_id, location_id, quantity)';
 
-// Cinco parametros por fila contra el tope de 65535 de Postgres: se escribe por tandas y una
+// Seis parametros por fila contra el tope de 65535 de Postgres: se escribe por tandas y una
 // reconstruccion grande no choca con el limite en vez de guardarse a medias.
 const ROWS_PER_STATEMENT = 1000;
 
 function placeholders(count: number): string {
   return Array.from({ length: count }, (_, index) => {
-    const first = index * 5;
-    return `($${first + 1}, $${first + 2}, $${first + 3}, $${first + 4}, $${first + 5})`;
+    const first = index * 6;
+    return (
+      `($${first + 1}, $${first + 2}, $${first + 3}, $${first + 4}, $${first + 5}, ` +
+      `$${first + 6})`
+    );
   }).join(', ');
 }
 
@@ -23,13 +26,14 @@ function placeholders(count: number): string {
 function upsertSql(count: number): string {
   return (
     `insert into stock ${COLUMNS} values ${placeholders(count)} ` +
-    'on conflict (article_id, warehouse_id, lot_id, location_id) ' +
+    'on conflict (company_id, article_id, warehouse_id, lot_id, location_id) ' +
     'do update set quantity = excluded.quantity'
   );
 }
 
-function valuesOf(stocks: readonly Stock[]): unknown[] {
+function valuesOf(company: CompanyId, stocks: readonly Stock[]): unknown[] {
   return stocks.flatMap((stock) => [
+    company.value,
     stock.articleId.value,
     stock.warehouseId.value,
     stock.lotId?.value ?? null,
@@ -48,6 +52,15 @@ function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
   return [...byIdentity.values()];
 }
 
+/**
+ * La clave del bloqueo lleva la empresa adelante: `ALM-1` y `ART-1` son el mismo par en dos empresas
+ * y sus registros no tienen por que esperarse. La identidad del par se reusa tal cual, adentro de una
+ * lista que la empresa encabeza, asi que dos empresas nunca caen en la misma clave.
+ */
+function lockKey(company: CompanyId, pair: StockPair): string {
+  return JSON.stringify([company.value, pairIdentity(pair.articleId, pair.warehouseId)]);
+}
+
 /** La existencia es la proyeccion del historial: se escribe en lote y la reconstruccion la reemplaza. */
 export class PgStockRepository extends PgStockReader implements StockRepository {
   /**
@@ -61,11 +74,13 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
    * orden evalua sus expresiones. Los pares de un movimiento son uno, o dos en un traslado.
    */
   async lockByPairs(pairs: readonly StockPair[]): Promise<void> {
-    const keys = pairs.map((pair) => pairIdentity(pair.articleId, pair.warehouseId));
+    return this.#writing(async (company) => {
+      const keys = pairs.map((pair) => lockKey(company, pair));
 
-    for (const key of [...new Set(keys)].sort()) {
-      await this.session.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
-    }
+      for (const key of [...new Set(keys)].sort()) {
+        await this.session.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
+      }
+    });
   }
 
   async saveMany(stocks: readonly Stock[]): Promise<void> {
@@ -74,10 +89,12 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
     // cantidad, que es lo mismo que dejaria escribirlas en orden.
     const distinct = distinctByIdentity(stocks);
 
-    for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
-      const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
-      await this.session.query(upsertSql(batch.length), valuesOf(batch));
-    }
+    return this.#writing(async (company) => {
+      for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
+        const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
+        await this.session.query(upsertSql(batch.length), valuesOf(company, batch));
+      }
+    });
   }
 
   async replaceAll(stocks: readonly Stock[]): Promise<void> {
@@ -85,12 +102,34 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
     // digan lo mismo. `transaction` se une a la que abrio quien llama, si la hay.
     const distinct = distinctByIdentity(stocks);
 
-    await this.session.transaction(undefined, async () => {
-      // El bloqueo cierra la ventana entre el borrado y la escritura: sin el, una existencia que se
-      // registre en el medio sobrevive a la reconstruccion y la proyeccion deja de ser una sola.
-      await this.session.query('lock table stock in access exclusive mode');
-      await this.session.query('delete from stock');
-      await this.saveMany(distinct);
-    });
+    // `exclusive`: la reconstruccion la pide y esta escritura la hereda; llamada suelta abre la suya.
+    // Sin ventana, el borrado y la reinsercion se cruzarian con otro `replaceAll` o con un registro que
+    // tambien toma la compartida, y la proyeccion quedaria a medias. Una transaccion de afuera que no
+    // sea exclusiva la rechaza en vez de dejar pasar la carrera.
+    await this.session.transaction(
+      undefined,
+      async () => {
+        const company = this.session.requireCompany();
+
+        // El borrado alcanza solo a las filas de la empresa: la reconstruccion de una no reescribe las
+        // demas, que ni siquiera ve.
+        await this.session.query('delete from stock where company_id = $1', [company.value]);
+        await this.saveMany(distinct);
+      },
+      true,
+    );
+  }
+
+  /**
+   * Toda escritura de existencias pasa por aca: la ventana compartida de la empresa, una sola vez por
+   * transaccion, y despues el trabajo.
+   *
+   * La ventana va antes de escribir y adentro de una transaccion —la del registro si la hay— porque un
+   * bloqueo exclusivo no frena a quien no lo pide: sin la version compartida, la reconstruccion no
+   * esperaria a este escritor y su existencia quedaria fuera de la proyeccion que reescribe. La
+   * transaccion se abre aca y no en quien llama para que una escritura suelta tampoco se escape.
+   */
+  #writing<T>(work: (company: CompanyId) => Promise<T>): Promise<T> {
+    return this.session.transaction(undefined, async () => work(this.session.requireCompany()));
   }
 }

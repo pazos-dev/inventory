@@ -52,6 +52,8 @@ export class PgStockReader implements StockReader {
       return [];
     }
 
+    const company = this.session.requireCompany();
+
     // Las dos primeras columnas van como predicado suelto y no solo adentro del `exists`: es lo que le
     // da al indice unico un predicado guia con el que entrar. Sin eso el planificador no puede usar
     // `is not distinct from` como condicion de indice, estima diez filas pedidas y elige un hash semi
@@ -60,11 +62,12 @@ export class PgStockReader implements StockReader {
     // satisface el `exists` tiene esas dos columnas iguales a las de alguna clave pedida.
     const { rows } = await this.session.query<StockRow>(
       `${SELECT_STOCK}
-        where stock.article_id = any($1::text[])
-          and stock.warehouse_id = any($2::text[])
+        where stock.company_id = $1
+          and stock.article_id = any($2::text[])
+          and stock.warehouse_id = any($3::text[])
           and exists (
             select 1
-            from unnest($1::text[], $2::text[], $3::text[], $4::text[])
+            from unnest($2::text[], $3::text[], $4::text[], $5::text[])
               as asked (article_id, warehouse_id, lot_id, location_id)
             where asked.article_id = stock.article_id
               and asked.warehouse_id = stock.warehouse_id
@@ -72,6 +75,7 @@ export class PgStockReader implements StockReader {
               and asked.location_id is not distinct from stock.location_id
           )`,
       [
+        company.value,
         keys.map((key) => key.articleId.value),
         keys.map((key) => key.warehouseId.value),
         keys.map((key) => key.lotId?.value ?? null),
@@ -87,24 +91,32 @@ export class PgStockReader implements StockReader {
       return [];
     }
 
+    const company = this.session.requireCompany();
+
     // Todos los pares en un solo viaje: el lote y la ubicacion no acotan porque el par los cruza.
     const { rows } = await this.session.query<StockRow>(
       `${SELECT_STOCK}
-        where exists (
-          select 1
-          from unnest($1::text[], $2::text[]) as asked (article_id, warehouse_id)
-          where asked.article_id = stock.article_id
-            and asked.warehouse_id = stock.warehouse_id
-        )`,
-      [pairs.map((pair) => pair.articleId.value), pairs.map((pair) => pair.warehouseId.value)],
+        where stock.company_id = $1
+          and exists (
+            select 1
+            from unnest($2::text[], $3::text[]) as asked (article_id, warehouse_id)
+            where asked.article_id = stock.article_id
+              and asked.warehouse_id = stock.warehouse_id
+          )`,
+      [
+        company.value,
+        pairs.map((pair) => pair.articleId.value),
+        pairs.map((pair) => pair.warehouseId.value),
+      ],
     );
 
     return rows.map(toStock);
   }
 
   async findByArticle(articleId: ArticleId, filter?: StockFilter): Promise<readonly Stock[]> {
-    const values: unknown[] = [articleId.value];
-    let sql = `${SELECT_STOCK} where article_id = $1`;
+    const company = this.session.requireCompany();
+    const values: unknown[] = [company.value, articleId.value];
+    let sql = `${SELECT_STOCK} where company_id = $1 and article_id = $2`;
 
     if (filter?.warehouseId !== undefined) {
       values.push(filter.warehouseId.value);
@@ -122,20 +134,24 @@ export class PgStockReader implements StockReader {
   }
 
   async findByLocation(locationId: LocationId): Promise<readonly Stock[]> {
+    const company = this.session.requireCompany();
+
     const { rows } = await this.session.query<StockRow>(
-      `${SELECT_STOCK} where location_id = $1`,
-      [locationId.value],
+      `${SELECT_STOCK} where company_id = $1 and location_id = $2`,
+      [company.value, locationId.value],
     );
 
     return rows.map(toStock);
   }
 
   async existsInWarehouse(warehouseId: WarehouseId): Promise<boolean> {
+    const company = this.session.requireCompany();
+
     // Una existencia en cero sigue siendo una fila del almacen: la pregunta es por la fila, no por
     // la cantidad.
     const { rows } = await this.session.query<{ present: boolean }>(
-      'select exists (select 1 from stock where warehouse_id = $1) as present',
-      [warehouseId.value],
+      'select exists (select 1 from stock where company_id = $1 and warehouse_id = $2) as present',
+      [company.value, warehouseId.value],
     );
 
     return rows[0]?.present ?? false;

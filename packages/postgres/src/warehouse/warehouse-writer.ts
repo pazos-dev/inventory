@@ -19,11 +19,13 @@ export class PgWarehouseWriter implements WarehouseWriter {
   }
 
   async insert(warehouse: Warehouse): Promise<WarehouseInsertion> {
+    const company = this.#session.requireCompany();
+
     const { rows } = await this.#session.query<WarehouseRow>(
-      `insert into warehouse (${WAREHOUSE_COLUMNS}) values ($1, $2)
-       on conflict (id) do nothing
+      `insert into warehouse (${WAREHOUSE_COLUMNS}) values ($1, $2, $3)
+       on conflict (company_id, id) do nothing
        returning ${WAREHOUSE_COLUMNS}`,
-      [warehouse.id.value, warehouse.name],
+      [company.value, warehouse.id.value, warehouse.name],
     );
 
     const [inserted] = rows;
@@ -45,18 +47,22 @@ export class PgWarehouseWriter implements WarehouseWriter {
 
   /** El booleano responde si el almacen existia: repetir los mismos datos sigue siendo escritura. */
   async update(warehouse: Warehouse): Promise<boolean> {
+    const company = this.#session.requireCompany();
+
     const { rowCount } = await this.#session.query(
-      'update warehouse set name = $2 where id = $1',
-      [warehouse.id.value, warehouse.name],
+      'update warehouse set name = $3 where company_id = $1 and id = $2',
+      [company.value, warehouse.id.value, warehouse.name],
     );
 
     return (rowCount ?? 0) > 0;
   }
 
   async delete(id: WarehouseId): Promise<boolean> {
+    const company = this.#session.requireCompany();
+
     const { rowCount } = await this.#session.query(
-      'delete from warehouse where id = $1',
-      [id.value],
+      'delete from warehouse where company_id = $1 and id = $2',
+      [company.value, id.value],
     );
 
     return (rowCount ?? 0) > 0;
