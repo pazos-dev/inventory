@@ -62,7 +62,7 @@ test('the ports the facade hands over share one session', async () => {
 
 test('the facade hands the core the dependencies of a registration', async () => {
   const db = InventoryDb.fromSession(new PgSession(pool, COMPANY));
-  const articles = { describe: async () => ({ exists: true, lotPolicy: 'optional' }) };
+  const articles = { company: COMPANY, describe: async () => ({ exists: true, lotPolicy: 'optional' }) };
 
   const dependencies = db.movementDependencies(articles);
 

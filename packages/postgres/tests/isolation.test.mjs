@@ -174,6 +174,25 @@ test('the movement of one company is invisible to the other', async () => {
   assert.deepEqual(await beta.movements.reader.findByArticle(movement.articleId, { limit: 10, offset: 0 }), []);
 });
 
+test('a catalogue that answers for another company is refused before it answers', async () => {
+  await resetDatabase(pool);
+
+  // El catalogo de articulos es de otro motor y el inventario no le pasa la empresa: si el inyectado
+  // responde por otra, la pregunta por un id cae en el catalogo equivocado. Se descubre al armar.
+  const foreign = {
+    company: beta.session.requireCompany(),
+    describe: async () => ({ exists: true, lotPolicy: 'none' }),
+  };
+
+  assert.throws(
+    () => alfa.movementDependencies(foreign),
+    (error) => error.name === 'CatalogScopeMismatchError',
+  );
+
+  // Y el de la misma empresa arma sin ruido: el guardia rechaza el ajeno, no cualquier catalogo.
+  assert.ok(alfa.movementDependencies({ ...foreign, company: alfa.session.requireCompany() }));
+});
+
 test('a company-scoped engine cannot work for another company', async () => {
   await resetDatabase(pool);
 

@@ -18,7 +18,7 @@ import {
   warehouseReaderContract,
   warehouseWriterContract,
 } from '../../dist/contracts/index.js';
-import { Movement, Warehouse } from '../../dist/index.js';
+import { CompanyId, Movement, Warehouse } from '../../dist/index.js';
 
 // Dobles en memoria: existen solo para ejecutar las suites de contrato una vez. Un adaptador real
 // corre las mismas suites contra su motor.
@@ -99,6 +99,7 @@ function createArticleCatalog(seed = []) {
   const articles = new Map(seed.map((item) => [item.articleId, item.lotPolicy]));
 
   return {
+    company: new CompanyId('catalog-contract'),
     describe: async (id) => ({
       exists: articles.has(id.value),
       lotPolicy: articles.get(id.value) ?? 'none',

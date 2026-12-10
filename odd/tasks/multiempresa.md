@@ -57,6 +57,15 @@ dos—; y prueba que sin alcance no se escribe.
 `packages/core/README.md` documenta la empresa como alcance; `bench/README.md` agrega el eje de empresa
 y avisa que la reconstruccion global necesita la conexion de mantenimiento.
 
+**S10 — El catalogo de articulos responde por una empresa.** El catalogo es de otro motor y multiempresa:
+`ART-1` es un codigo de cada empresa. El inventario no le pasa la empresa —es del alcance, no del
+pedido—, asi que el catalogo inyectado declara por cual responde (`ArticleCatalog.company`) y la
+fachada comprueba que sea la misma del motor al armar las dependencias del movimiento. Un catalogo
+ajeno se rechaza al armar, no en el primer articulo desconocido: sin eso, un movimiento de una empresa
+se validaria contra el articulo homonimo de otra, que ningun control de acceso detecta porque no es un
+problema de permiso sino de referencia fuera de alcance. Decision del humano: el catalogo es
+multiempresa.
+
 ## Tasks
 
 | ID | Tarea | Specs | Ruta | Estado |
@@ -67,6 +76,7 @@ y avisa que la reconstruccion global necesita la conexion de mantenimiento.
 | T4 | Adaptador: `company_id` en las consultas, la fachada armada con empresa | S1, S5 | worker | hecho |
 | T5 | Reconstruccion por empresa y global, con la ventana por bloqueo de asesoramiento | S6 | worker | hecho |
 | T6 | Suite de aislamiento, docs y bench | S7, S8 | inline | hecho |
+| T7 | Catalogo de articulos acotado a la empresa del motor | S10 | inline | hecho |
 
 ## Log
 
@@ -125,3 +135,7 @@ nadie habia mirado—. La ventana compartida pasa a tomarse antes del `begin`, c
 comando de una empresa la lleva; `replaceAll` conserva el bloqueo de tabla de siempre cuando no esta
 dentro de la ventana exclusiva, que es lo que su contrato esperaba. Aprobado y quemado, con un test de
 contrato que estaba en rojo y ahora pasa como evidencia de la ultima correccion.
+
+**L10** — «a ya si es milti empresa»: el catalogo de articulos es multiempresa. Cierra S10: el puerto
+`ArticleCatalog` declara su empresa, la fachada rechaza el catalogo de otra (`CatalogScopeMismatchError`)
+al armar las dependencias, la suite de contrato lo exige y `isolation.test.mjs` prueba el rechazo.

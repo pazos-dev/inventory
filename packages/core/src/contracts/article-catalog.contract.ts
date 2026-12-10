@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import type { ArticleCatalog } from '../application/movement/index.js';
 import type { LotPolicy } from '../domain/movement/index.js';
-import { ArticleId } from '../domain/shared/index.js';
+import { ArticleId, CompanyId } from '../domain/shared/index.js';
 
 /** Un articulo del sembrado: la suite pregunta por el y espera esa politica de lote. */
 export interface ArticleCatalogSeed {
@@ -30,6 +30,14 @@ const sample: readonly ArticleCatalogSeed[] = [
 const unknown = new ArticleId('ART-UNKNOWN');
 
 export function articleCatalogContract({ createCatalog }: ArticleCatalogContractFactory): void {
+  test('article catalog answers for the company it was armed with', async () => {
+    const catalog = await createCatalog(sample);
+
+    // La empresa es del alcance y no del pedido: el inventario pregunta por el id y confia en que el
+    // catalogo sea el de su misma empresa. Un adaptador que no declare la suya no se puede armar.
+    ok(catalog.company instanceof CompanyId, 'el catalogo no declara por que empresa responde');
+  });
+
   test('article catalog answers exists: true with the policy of a known article', async () => {
     const catalog = await createCatalog(sample);
 

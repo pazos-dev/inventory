@@ -1,3 +1,4 @@
+export * from './catalog-scope-mismatch-error.js';
 export * from './company-scope-error.js';
 export * from './exclusive-window-unavailable-error.js';
 export * from './maintenance-connection-required-error.js';

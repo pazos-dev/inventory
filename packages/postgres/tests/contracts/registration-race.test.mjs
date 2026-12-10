@@ -25,7 +25,7 @@ const occurredAt = new Date('2026-01-15T10:00:00.000Z');
 const pair = { articleId: new ArticleId('ART-1'), warehouseId: new WarehouseId('WH-1') };
 
 // Catalogo de otro modulo: el articulo existe y se sigue por lote, que es lo que el movimiento declara.
-const articles = { describe: async () => ({ exists: true, lotPolicy: 'required' }) };
+const articles = { company: COMPANY, describe: async () => ({ exists: true, lotPolicy: 'required' }) };
 
 // Sin minimos no hay aviso: el registro no vuelve a leer existencias por el minimo.
 const minimums = { findMany: async () => [] };

@@ -12,6 +12,7 @@ import { PgLocationReader } from './location/location-reader.js';
 import { PgLocationWriter } from './location/location-writer.js';
 import { PgMovementReader } from './movement/pg-movement-reader.js';
 import { PgMovementWriter } from './movement/pg-movement-writer.js';
+import { CatalogScopeMismatchError } from './pg/catalog-scope-mismatch-error.js';
 import { MaintenanceConnectionRequiredError } from './pg/maintenance-connection-required-error.js';
 import { PgSession } from './pg/session.js';
 import { SystemRebuildRequiredError } from './pg/system-rebuild-required-error.js';
@@ -183,6 +184,15 @@ export class InventoryDb {
    * el consumidor porque es de otro modulo.
    */
   movementDependencies(articles: ArticleCatalog): MovementDependencies {
+    const company = this.session.requireCompany();
+
+    // El catalogo es de otro motor y el inventario no le pasa la empresa: si responde por otra, la
+    // pregunta por un articulo cae en el catalogo equivocado y el movimiento se valida contra un
+    // articulo que en esta empresa no existe. Se descubre aca, al armar, y no en el primer desconocido.
+    if (!articles.company.equals(company)) {
+      throw new CatalogScopeMismatchError(company.value, articles.company.value);
+    }
+
     return {
       movements: this.movements.writer,
       stocks: this.stocks.repository,

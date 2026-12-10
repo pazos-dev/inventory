@@ -36,7 +36,7 @@ const occurredAt = new Date('2026-01-15T10:00:00.000Z');
 const pair = { articleId: new ArticleId('ART-1'), warehouseId: new WarehouseId('WH-1') };
 
 // Puertos de otros modulos: el articulo se sigue por lote y la ubicacion existe en el almacen.
-const articles = { describe: async () => ({ exists: true, lotPolicy: 'required' }) };
+const articles = { company: BETA, describe: async () => ({ exists: true, lotPolicy: 'required' }) };
 const minimums = { findMany: async () => [] };
 const reservations = {
   findById: async () => null,
