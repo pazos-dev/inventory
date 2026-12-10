@@ -246,3 +246,14 @@ reescrito: ahora dice que la defiende la version y que sigue sin defenderse lo q
 Estado de la feature: S1-S6 entregadas en la rama `feat/disponible-y-contratos` sobre `master`, en
 cortes por tarea. Queda **una decision del humano**, no trabajo: la forma de entrega (una PR por tarea
 o la rama entera), porque la rama ya suma mas de 4.000 lineas de autoria en seis commits.
+
+L17 — La revision nativa del corte T4+T5 no aprobo: **escalo** con `cause: unknown_causality` sobre
+`R2-002` (lente de legibilidad) y el proveedor cerro con `native_stop_required`. El texto del hallazgo
+no viajo esta vez, pero el id coincide con el de la revision anterior, que era la confusion de nombres:
+en un test, `anyLot`/`anyLocation` significaban «cualquiera» en una reserva y a la vez «la existencia
+que no tiene lote», que es una identidad concreta y lo contrario de un comodin.
+
+Decision del humano ante el escalamiento: corregir y volver a revisar. La correccion separa los dos
+nombres en los dos archivos de test (`anyLot`/`anyLocation` quedan para la reserva, `noLot`/`noLocation`
+para la existencia), con el comentario que explica por que no son lo mismo. Ninguna asercion cambio:
+los 18 casos de los dos archivos siguen verdes. El comportamiento del motor no se toco.
