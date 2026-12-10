@@ -4,7 +4,7 @@ import test, { after, before } from 'node:test';
 import { CompanyId, Stock, StockRebuild } from '@pazos-dev/inventory-core';
 
 import { InventoryDb } from '../dist/index.js';
-import { createPool, resetDatabase } from './support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from './support/database.mjs';
 import { seedLocation, seedWarehouse } from './support/seed.mjs';
 
 // Aislamiento medido con el rol de la aplicacion, que no es el dueno de las tablas: `enable` y no
@@ -16,8 +16,8 @@ const BETA = 'app-role-beta';
 const APP_ROLE = 'inventory_app_role_contract';
 
 const pool = createPool();
-const alfa = InventoryDb.fromPool(pool, ALFA);
-const beta = InventoryDb.fromPool(pool, BETA);
+const alfa = InventoryDb.fromPool(pool, ALFA, { applicationRole: TEST_APPLICATION_ROLE });
+const beta = InventoryDb.fromPool(pool, BETA, { applicationRole: TEST_APPLICATION_ROLE });
 // Una sola conexion: es la unica forma de que la segunda empresa caiga en el cliente de la primera y
 // que una variable pegada al pool se note.
 const single = createPool(1);
@@ -124,8 +124,8 @@ test('a query that forgets the company still cannot reach the rows of the other'
 test('the company set for a transaction does not stay on the pooled connection', async () => {
   await seedBoth();
 
-  const fromAlfa = InventoryDb.fromPool(single, ALFA);
-  const fromBeta = InventoryDb.fromPool(single, BETA);
+  const fromAlfa = InventoryDb.fromPool(single, ALFA, { applicationRole: TEST_APPLICATION_ROLE });
+  const fromBeta = InventoryDb.fromPool(single, BETA, { applicationRole: TEST_APPLICATION_ROLE });
 
   assert.deepEqual(
     (await asApp(fromAlfa, () => fromAlfa.warehouses.reader.list({ limit: 10, offset: 0 }))).map(

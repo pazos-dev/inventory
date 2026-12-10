@@ -4,7 +4,7 @@ import test, { after, before } from 'node:test';
 import { Movement, Warehouse, WarehouseId } from '@pazos-dev/inventory-core';
 
 import { InventoryDb } from '../dist/index.js';
-import { createPool, resetDatabase } from './support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from './support/database.mjs';
 
 // Aislamiento entre empresas, probado por la superficie publica del motor.
 //
@@ -18,8 +18,8 @@ const BETA = 'iso-beta';
 const APP_ROLE = 'inventory_iso_app';
 
 const pool = createPool();
-const alfa = InventoryDb.fromPool(pool, ALFA);
-const beta = InventoryDb.fromPool(pool, BETA);
+const alfa = InventoryDb.fromPool(pool, ALFA, { applicationRole: TEST_APPLICATION_ROLE });
+const beta = InventoryDb.fromPool(pool, BETA, { applicationRole: TEST_APPLICATION_ROLE });
 const system = InventoryDb.fromPoolSystem(pool);
 
 /**

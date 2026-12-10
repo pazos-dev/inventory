@@ -16,7 +16,7 @@ import {
   PgStockRepository,
   PgUnitOfWork,
 } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
@@ -102,7 +102,7 @@ function rebuild(session, unitOfWork = new PgUnitOfWork(session)) {
 
 test('a rebuild that starts while a registration holds its pair waits for it and reads its movement', async () => {
   await seed();
-  const session = new PgSession(pool, COMPANY);
+  const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
   const stocks = new PgStockRepository(session);
   const paused = gate();
   // El bloqueo es del adaptador real: lo unico que se agrega es la pausa con el par ya tomado.
@@ -123,7 +123,7 @@ test('a rebuild that starts while a registration holds its pair waits for it and
   await paused.reached;
 
   let windowDone = false;
-  const rebuildRun = rebuild(new PgSession(pool, COMPANY)).then((result) => {
+  const rebuildRun = rebuild(new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE)).then((result) => {
     windowDone = true;
     return result;
   });
@@ -151,9 +151,9 @@ test('a rebuild that starts while a registration holds its pair waits for it and
 
 test('a registration that starts inside a rebuild window waits for it and the sum survives', async () => {
   await seed();
-  const session = new PgSession(pool, COMPANY);
+  const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
   const stocks = new PgStockRepository(session);
-  const windowSession = new PgSession(pool, COMPANY);
+  const windowSession = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
   const paused = gate();
   const pausing = {
     run: (work, request) =>

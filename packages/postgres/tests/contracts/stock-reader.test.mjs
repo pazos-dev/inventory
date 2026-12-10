@@ -5,12 +5,12 @@ import { stockReaderContract } from '@pazos-dev/inventory-core/contracts';
 
 import { PgSession } from '../../dist/index.js';
 import { PgStockRepository } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
 const COMPANY = new CompanyId('stock-reader-contract');
-const session = new PgSession(pool, COMPANY);
+const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
 
 after(async () => {
   await pool.end();

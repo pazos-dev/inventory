@@ -10,7 +10,7 @@ import {
   PgStockRepository,
   PgUnitOfWork,
 } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
@@ -136,8 +136,8 @@ test('two concurrent registrations on the same stock identity leave the sum of b
 
   // Dos sesiones y no una: los dos registros tienen que abrir su propia conexion, o el segundo trabajo
   // se uniria a la transaccion del primero y no habria carrera que probar.
-  const one = dependencies(new PgSession(pool, COMPANY));
-  const other = dependencies(new PgSession(pool, COMPANY));
+  const one = dependencies(new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE));
+  const other = dependencies(new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE));
   const [insertedFirst, insertedSecond] = synchronizeInserts([
     one.deps.movements,
     other.deps.movements,
@@ -161,7 +161,7 @@ test('two concurrent registrations on the same stock identity leave the sum of b
   assert.equal(stored[0]?.quantity.value, 8);
 
   // El historial y la existencia tienen que decir lo mismo: el hecho perdido quedaria solo en uno.
-  const history = await new PgMovementReader(new PgSession(pool, COMPANY)).list({
+  const history = await new PgMovementReader(new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE)).list({
     limit: 10,
     offset: 0,
   });

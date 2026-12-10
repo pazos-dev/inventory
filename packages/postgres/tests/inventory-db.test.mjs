@@ -4,7 +4,7 @@ import test, { after } from 'node:test';
 import { ArticleId, CompanyId, LocationId, Stock, WarehouseId } from '@pazos-dev/inventory-core';
 
 import { InventoryDb, PgSession } from '../dist/index.js';
-import { createPool, databaseUrl, resetDatabase } from './support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, databaseUrl, resetDatabase } from './support/database.mjs';
 import { seedLocation, seedWarehouse } from './support/seed.mjs';
 
 const pool = createPool();
@@ -35,7 +35,7 @@ test('the ports the facade hands over share one session', async () => {
     code: 'LOC-1',
   });
 
-  const db = InventoryDb.fromSession(new PgSession(pool, COMPANY));
+  const db = InventoryDb.fromSession(new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE));
 
   // Escribe y lee por la fachada: si algun puerto se hubiera armado con otra sesion, la existencia
   // escrita no aparecería en la lectura.
@@ -61,7 +61,7 @@ test('the ports the facade hands over share one session', async () => {
 });
 
 test('the facade hands the core the dependencies of a registration', async () => {
-  const db = InventoryDb.fromSession(new PgSession(pool, COMPANY));
+  const db = InventoryDb.fromSession(new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE));
   const articles = { company: COMPANY, describe: async () => ({ exists: true, lotPolicy: 'optional' }) };
 
   const dependencies = db.movementDependencies(articles);
@@ -83,7 +83,7 @@ test('the facade hands the core the dependencies of a registration', async () =>
 });
 
 test('a borrowed pool survives closing the facade', async () => {
-  const db = InventoryDb.fromPool(pool, COMPANY.value);
+  const db = InventoryDb.fromPool(pool, COMPANY.value, { applicationRole: TEST_APPLICATION_ROLE });
 
   await db.close();
 
@@ -94,7 +94,11 @@ test('a borrowed pool survives closing the facade', async () => {
 });
 
 test('a pool the facade opened is closed with it', async () => {
-  const db = InventoryDb.connect({ connectionString: databaseUrl, max: 2 }, COMPANY.value);
+  const db = InventoryDb.connect(
+    { connectionString: databaseUrl, max: 2 },
+    COMPANY.value,
+    { applicationRole: TEST_APPLICATION_ROLE },
+  );
 
   await db.close();
 
@@ -102,7 +106,9 @@ test('a pool the facade opened is closed with it', async () => {
 });
 
 test('a facade from connect bounds the statement by default', async () => {
-  const db = InventoryDb.connect(databaseUrl, COMPANY.value);
+  const db = InventoryDb.connect(databaseUrl, COMPANY.value, {
+    applicationRole: TEST_APPLICATION_ROLE,
+  });
 
   const { rows } = await db.session.query('show statement_timeout');
 
@@ -116,6 +122,7 @@ test('the caller overrides the default statement timeout', async () => {
   const db = InventoryDb.connect(
     { connectionString: databaseUrl, statement_timeout: 5000 },
     COMPANY.value,
+    { applicationRole: TEST_APPLICATION_ROLE },
   );
 
   const { rows } = await db.session.query('show statement_timeout');
@@ -133,6 +140,7 @@ test('a connection that does not answer is cut instead of waiting forever', asyn
       connectionTimeoutMillis: 1,
     },
     COMPANY.value,
+    { applicationRole: TEST_APPLICATION_ROLE },
   );
 
   await assert.rejects(db.session.query('select 1'));
@@ -141,7 +149,9 @@ test('a connection that does not answer is cut instead of waiting forever', asyn
 });
 
 test('a connection string configures the facade, and closing it twice is a no-op', async () => {
-  const db = InventoryDb.connect(databaseUrl, COMPANY.value);
+  const db = InventoryDb.connect(databaseUrl, COMPANY.value, {
+    applicationRole: TEST_APPLICATION_ROLE,
+  });
 
   const { rows } = await db.session.query('select 1 as one');
 

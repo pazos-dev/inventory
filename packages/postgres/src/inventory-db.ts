@@ -15,6 +15,7 @@ import { PgMovementWriter } from './movement/pg-movement-writer.js';
 import { CatalogScopeMismatchError } from './pg/catalog-scope-mismatch-error.js';
 import { MaintenanceConnectionRequiredError } from './pg/maintenance-connection-required-error.js';
 import { PgSession } from './pg/session.js';
+import type { ApplicationRolePolicy } from './pg/session.js';
 import { SystemRebuildRequiredError } from './pg/system-rebuild-required-error.js';
 import { PgUnitOfWork } from './pg/unit-of-work.js';
 import { PgReservationReader } from './reservation/pg-reservation-reader.js';
@@ -45,6 +46,17 @@ export interface CompanyRebuildSummary {
   readonly company: CompanyId;
   readonly movements: number;
   readonly stocks: number;
+}
+
+/**
+ * Lo que se puede ajustar al armar un motor acotado.
+ *
+ * `applicationRole` es el unico: el default —`required`— comprueba en la primera transaccion que el rol
+ * de la conexion no alcance todas las filas, porque con el dueno de las tablas las politicas no se
+ * aplican. `not-checked` existe para las pruebas; en un despliegue es quedarse sin la segunda capa.
+ */
+export interface ScopedEngineOptions {
+  readonly applicationRole?: ApplicationRolePolicy;
 }
 
 /** El pool de una instancia que lo abre ella: acotado, y lo que venga en la config gana. */
@@ -142,10 +154,17 @@ export class InventoryDb {
    * El pool nace con `connectionTimeoutMillis` y `statement_timeout` acotados; lo que venga en
    * `config` gana sobre esos defaults.
    */
-  static connect(config: PoolConfig | string, company: string): InventoryDb {
+  static connect(
+    config: PoolConfig | string,
+    company: string,
+    options: ScopedEngineOptions = {},
+  ): InventoryDb {
     const pool = openPool(config);
 
-    return new InventoryDb(new PgSession(pool, new CompanyId(company)), pool);
+    return new InventoryDb(
+      new PgSession(pool, new CompanyId(company), options.applicationRole),
+      pool,
+    );
   }
 
   /**
@@ -161,8 +180,11 @@ export class InventoryDb {
   }
 
   /** Un pool que ya es de quien llama, para una empresa; `close` no lo toca. */
-  static fromPool(pool: Pool, company: string): InventoryDb {
-    return new InventoryDb(new PgSession(pool, new CompanyId(company)), null);
+  static fromPool(pool: Pool, company: string, options: ScopedEngineOptions = {}): InventoryDb {
+    return new InventoryDb(
+      new PgSession(pool, new CompanyId(company), options.applicationRole),
+      null,
+    );
   }
 
   /** Un pool que ya es de quien llama, para mantenimiento: sin empresa y sin esperas impuestas. */
@@ -278,17 +300,7 @@ export class InventoryDb {
    * silencio se corta antes, con el rol que hay y no con lo que devuelve la consulta.
    */
   async #companies(): Promise<readonly CompanyId[]> {
-    const {
-      rows: [reach],
-    } = await this.session.query<{ reaches_all: boolean }>(
-      `select (role.rolsuper or role.rolbypassrls or
-               (tables.relowner = role.oid and not tables.relforcerowsecurity)) as reaches_all
-         from pg_roles role
-         join pg_class tables on tables.oid = to_regclass('warehouse')
-        where role.rolname = current_user`,
-    );
-
-    if (reach?.reaches_all !== true) {
+    if (!(await this.session.reachesAllCompanies())) {
       throw new MaintenanceConnectionRequiredError();
     }
 

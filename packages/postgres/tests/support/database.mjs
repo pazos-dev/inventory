@@ -9,6 +9,16 @@ import { readSchemaSql } from '../../scripts/schema-sql.mjs';
 
 export const databaseUrl = ensureDatabase();
 
+/**
+ * El rol de las pruebas: el cluster descartable se crea con `--auth=trust` y su usuario es el
+ * dueno de las tablas, que es exactamente la combinacion que una instancia acotada rechaza.
+ *
+ * Las suites de puertos miden el adaptador y no la politica, asi que lo apagan; las que miden la
+ * red —`application-role`, `isolation`, `isolation-app-role`— arman su propia conexion y deciden
+ * por caso. En un despliegue este valor significa quedarse sin la segunda capa de aislamiento.
+ */
+export const TEST_APPLICATION_ROLE = 'not-checked';
+
 let schemaApplied = false;
 
 /**

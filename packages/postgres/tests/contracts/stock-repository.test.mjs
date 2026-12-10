@@ -7,12 +7,12 @@ import { stockRepositoryContract } from '@pazos-dev/inventory-core/contracts';
 import { PgSession, PgUnitOfWork } from '../../dist/index.js';
 import { PgMovementWriter } from '../../dist/index.js';
 import { PgStockRepository } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
 const COMPANY = new CompanyId('stock-repository-contract');
-const session = new PgSession(pool, COMPANY);
+const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
 const unitOfWork = new PgUnitOfWork(session);
 
 after(async () => {
@@ -171,7 +171,7 @@ test('a rebuild window cannot lose a movement its snapshot never saw', async () 
 
   // El registro va por otra sesion: con la del rebuild, su trabajo se uniria a la misma transaccion
   // y no habria nada que probar.
-  const otherSession = new PgSession(pool, COMPANY);
+  const otherSession = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
   const otherUnitOfWork = new PgUnitOfWork(otherSession);
   const otherStocks = new PgStockRepository(otherSession);
   const otherMovements = new PgMovementWriter(otherSession);
@@ -218,7 +218,7 @@ test('a movement the rebuild never read survives when it lands on another identi
   await movements.insert(inbound('MOV-1', 1));
   await stocks.saveMany([storedAt('LOC-1', 1)]);
 
-  const otherSession = new PgSession(pool, COMPANY);
+  const otherSession = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
   const otherUnitOfWork = new PgUnitOfWork(otherSession);
   const otherStocks = new PgStockRepository(otherSession);
   const otherMovements = new PgMovementWriter(otherSession);
@@ -270,7 +270,7 @@ test('an exclusive window waits for the write in flight and then reads it', asyn
   await resetDatabase(pool);
   await seedParents();
 
-  const writerSession = new PgSession(pool, COMPANY);
+  const writerSession = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
   const writerUnitOfWork = new PgUnitOfWork(writerSession);
   const writerMovements = new PgMovementWriter(writerSession);
 

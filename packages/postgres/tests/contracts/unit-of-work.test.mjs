@@ -10,11 +10,11 @@ import {
   PgUnitOfWork,
   SnapshotUnavailableError,
 } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 
 const pool = createPool();
 const COMPANY = new CompanyId('unit-of-work-contract');
-const session = new PgSession(pool, COMPANY);
+const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
 const unitOfWork = new PgUnitOfWork(session);
 // La ventana que bloquea las tablas del historial y su proyeccion es la de sistema: la de una empresa
 // coordina con un bloqueo de asesoramiento de esa empresa.

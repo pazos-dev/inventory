@@ -83,6 +83,10 @@ async function main(argv) {
         // La empresa es el alcance del motor y se entrega una sola vez, al armarlo. El bench simula
         // una sola, la misma que siembra y por la que filtra el modo `direct`.
         BENCH_COMPANY,
+        // El bench se conecta como dueno de las tablas, que es justo el rol que una instancia acotada
+        // rechaza: mide el aislamiento de las consultas, no la politica. Lo que la politica tiene que
+        // probar lo prueba `tests/isolation-app-role.test.mjs`, con un rol que no es el dueno.
+        { applicationRole: 'not-checked' },
       );
 
       if (rebuild) {

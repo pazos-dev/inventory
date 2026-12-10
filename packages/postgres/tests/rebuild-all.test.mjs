@@ -4,7 +4,7 @@ import test, { after } from 'node:test';
 import { CompanyId, Movement } from '@pazos-dev/inventory-core';
 
 import { InventoryDb, PgMovementWriter, PgSession, SystemRebuildRequiredError } from '../dist/index.js';
-import { createPool, resetDatabase } from './support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from './support/database.mjs';
 import { seedLocation, seedWarehouse } from './support/seed.mjs';
 
 const pool = createPool();
@@ -31,7 +31,7 @@ async function seedCompany(company) {
 
 /** Un movimiento de entrada, que es lo unico que produce la existencia de la empresa. */
 async function register(company, id, quantity) {
-  await new PgMovementWriter(new PgSession(pool, company)).insert(
+  await new PgMovementWriter(new PgSession(pool, company, TEST_APPLICATION_ROLE)).insert(
     new Movement({
       id,
       articleId: 'ART-1',
@@ -118,7 +118,10 @@ test('a facade scoped to one company refuses to rebuild every company', async ()
 
   // Una instancia acotada no puede reescribir filas que no son suyas: la reconstruccion global es de
   // la fachada de sistema, y el pedido falla en vez de hacerlo a medias.
-  await assert.rejects(InventoryDb.fromPool(pool, ALFA.value).rebuildAll(), SystemRebuildRequiredError);
+  await assert.rejects(
+    InventoryDb.fromPool(pool, ALFA.value, { applicationRole: TEST_APPLICATION_ROLE }).rebuildAll(),
+    SystemRebuildRequiredError,
+  );
   assert.deepEqual(await storedStocks(), [`${ALFA.value}|99`]);
 });
 

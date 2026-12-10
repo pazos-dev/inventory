@@ -2,10 +2,33 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { CompanyId } from '@pazos-dev/inventory-core';
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 
+import { ApplicationRoleReachesAllError } from './application-role-reaches-all-error.js';
 import { CompanyScopeError } from './company-scope-error.js';
 import { ExclusiveWindowUnavailableError } from './exclusive-window-unavailable-error.js';
 import { SnapshotUnavailableError } from './snapshot-unavailable-error.js';
 
+/**
+ * Si el rol de la conexion tiene que estar fuera del alcance de las politicas de la base.
+ *
+ * `required` es el default y el modo de una instancia de verdad. `not-checked` existe para las
+ * pruebas, que comparten una conexion de dueno con la suite entera y no tienen por que crear un rol
+ * por cada caso; en un despliegue significa quedarse sin la segunda capa de aislamiento.
+ */
+export type ApplicationRolePolicy = 'required' | 'not-checked';
+
+/**
+ * La consulta que decide si el rol de la conexion ve todas las filas.
+ *
+ * Se pregunta por el rol y no por lo que devuelve una lectura: una base vacia y una conexion sujeta a
+ * las politicas se ven igual desde una consulta sobre las tablas, y este adaptador necesita distinguir
+ * los dos casos para no callarse un aislamiento que no esta. La usa el guardia de una instancia
+ * acotada —que rechaza el rol que alcanza todo— y la enumeracion de empresas de la reconstruccion
+ * global, que necesita lo contrario.
+ */
+export const REACHES_ALL_SQL = `select (role.rolsuper or role.rolbypassrls or (tables.relowner = role.oid and not tables.relforcerowsecurity)) as reaches_all
+  from pg_roles role
+  join pg_class tables on tables.oid = to_regclass('warehouse')
+ where role.rolname = current_user`;
 type OpenTransaction = {
   readonly client: PoolClient;
   readonly isolation: 'snapshot' | undefined;
@@ -26,15 +49,27 @@ type OpenTransaction = {
  * La empresa es del alcance, no del pedido: la sesion la lleva y la fija en la base con `set local` al
  * abrir la transaccion. Sin empresa la sesion es de sistema —la unica que puede enumerar empresas para
  * reconstruirlas— y ninguna escritura la acepta.
+ *
+ * Una sesion acotada comprueba, en su primera transaccion y una sola vez, que su rol no alcance todas
+ * las filas: con el dueno de las tablas las politicas no se aplican y la segunda capa de aislamiento
+ * desaparece sin que nada falle.
  */
 export class PgSession {
   readonly #pool: Pool;
   readonly #company: CompanyId | null;
+  readonly #applicationRole: ApplicationRolePolicy;
   readonly #open = new AsyncLocalStorage<OpenTransaction>();
+  /** El veredicto del chequeo del rol, en curso o hecho: una consulta por sesion y no una por transaccion. */
+  #reachesAll: Promise<boolean> | null = null;
 
-  constructor(pool: Pool, company: CompanyId | null = null) {
+  constructor(
+    pool: Pool,
+    company: CompanyId | null = null,
+    applicationRole: ApplicationRolePolicy = 'required',
+  ) {
     this.#pool = pool;
     this.#company = company;
+    this.#applicationRole = applicationRole;
   }
 
   /** La empresa del alcance en curso: la de la transaccion abierta o la de la instancia. */
@@ -73,6 +108,60 @@ export class PgSession {
   /** Si hay una transaccion abierta en esta pila, sea de quien sea. */
   get inTransaction(): boolean {
     return this.#open.getStore() !== undefined;
+  }
+
+  /**
+   * Si el rol de la conexion alcanza todas las filas: el dueno de las tablas, un superusuario o un rol
+   * con `bypassrls`.
+   *
+   * Lo consulta la reconstruccion global antes de enumerar empresas —necesita que sea `true`— y el
+   * guardia de una sesion acotada, que necesita lo contrario.
+   *
+   * Es una pregunta sobre la conexion y no sobre el trabajo, asi que va por el cliente en curso —o por
+   * uno suelto del pool— y no por `query`: preguntarla desde una sesion acotada pasaria por el guardia
+   * y responderia con el rechazo de lo que justamente esta averiguando.
+   */
+  async reachesAllCompanies(): Promise<boolean> {
+    const open = this.#open.getStore();
+
+    if (open !== undefined) {
+      return this.#queryReachesAll(open.client);
+    }
+
+    const client = await this.#pool.connect();
+
+    try {
+      return await this.#queryReachesAll(client);
+    } finally {
+      client.release();
+    }
+  }
+
+  async #queryReachesAll(client: PoolClient): Promise<boolean> {
+    const { rows } = await client.query<{ reaches_all: boolean }>(REACHES_ALL_SQL);
+
+    return rows[0]?.reaches_all === true;
+  }
+
+  /**
+   * El guardia de una sesion acotada: una sola consulta, y su veredicto cacheado.
+   *
+   * Se cachea el veredicto y no el error. Dos transacciones que arrancan juntas comparten la misma
+   * consulta, y un rol que alcanza todo no deja de alcanzarlo: el rechazo se repite sin volver a
+   * preguntar, y una instancia no puede quedar armada a medias entre un caso y el otro. Lo que **no**
+   * se cachea es una consulta que no llego a responder —una conexion que se cayo, el catalogo
+   * bloqueado—: eso no dice nada del rol, y guardarlo dejaria la instancia condenada por un parpadeo
+   * de la base.
+   */
+  async #assertApplicationRole(client: PoolClient): Promise<void> {
+    this.#reachesAll ??= this.#queryReachesAll(client).catch((error: Error) => {
+      this.#reachesAll = null;
+      throw error;
+    });
+
+    if (await this.#reachesAll) {
+      throw new ApplicationRoleReachesAllError();
+    }
   }
 
   /**
@@ -150,6 +239,22 @@ export class PgSession {
     }
 
     const client = await this.#pool.connect();
+
+    // El rol se comprueba una sola vez y antes de cualquier trabajo: con el dueno de las tablas la
+    // politica no se aplica y esta instancia perderia la segunda capa sin que nada falle. Es el rol de
+    // una sesion **acotada**: una de sistema no se comprueba aunque abra una transaccion de una empresa
+    // —es lo que hace `rebuildAll`—, porque para eso necesita justamente ese rol. Va antes de la ventana
+    // para no tomarla cuando la instancia no puede usarse, y se suelta el cliente a mano porque el
+    // `finally` de abajo todavia no esta puesto.
+    if (this.#company !== null && this.#applicationRole === 'required') {
+      try {
+        await this.#assertApplicationRole(client);
+      } catch (error) {
+        client.release();
+        throw error;
+      }
+    }
+
     // La ventana de empresa se toma en la sesion, antes del `begin`, y siempre: la exclusiva para una
     // reconstruccion y la compartida para cualquier otra transaccion de la empresa. Adentro llegaria
     // tarde —el pedido es un `SELECT` y en `repeatable read` el primer `SELECT` fija la foto—, asi que

@@ -1,3 +1,4 @@
+export * from './application-role-reaches-all-error.js';
 export * from './catalog-scope-mismatch-error.js';
 export * from './company-scope-error.js';
 export * from './exclusive-window-unavailable-error.js';

@@ -18,7 +18,7 @@ import {
   PgStockRepository,
   PgUnitOfWork,
 } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 import { seedLocation, seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
@@ -102,7 +102,7 @@ async function seed() {
 
 /** Un movimiento ya registrado de la empresa, con la existencia que produce, para tener historial. */
 async function history(company, id, quantity) {
-  const session = new PgSession(pool, company);
+  const session = new PgSession(pool, company, TEST_APPLICATION_ROLE);
 
   await new PgMovementWriter(session).insert(
     new Movement({
@@ -131,8 +131,8 @@ async function history(company, id, quantity) {
 test('a rebuild of one company does not wait for a registration of another', async () => {
   await seed();
 
-  const alfa = InventoryDb.fromPool(pool, ALFA.value);
-  const betaSession = new PgSession(pool, BETA);
+  const alfa = InventoryDb.fromPool(pool, ALFA.value, { applicationRole: TEST_APPLICATION_ROLE });
+  const betaSession = new PgSession(pool, BETA, TEST_APPLICATION_ROLE);
   const betaStocks = new PgStockRepository(betaSession);
   const betaMovements = new PgMovementWriter(betaSession);
   const paused = gate();
@@ -184,7 +184,7 @@ test('a registration of another company does not wait for the rebuild window', a
   await seed();
   await history(ALFA, 'MOV-ALFA', 2);
 
-  const alfa = InventoryDb.fromPool(pool, ALFA.value);
+  const alfa = InventoryDb.fromPool(pool, ALFA.value, { applicationRole: TEST_APPLICATION_ROLE });
   const paused = gate();
   const pausing = {
     run: (work, request) =>
@@ -202,7 +202,7 @@ test('a registration of another company does not wait for the rebuild window', a
   });
   await paused.reached;
 
-  const beta = InventoryDb.fromPool(pool, BETA.value);
+  const beta = InventoryDb.fromPool(pool, BETA.value, { applicationRole: TEST_APPLICATION_ROLE });
   let registered = false;
   const registration = MovementCommands.register(
     beta.movementDependencies(articles),
@@ -233,8 +233,8 @@ test('a registration of another company does not wait for the rebuild window', a
 test('a registration in flight of the company delays its rebuild and lands in the projection', async () => {
   await seed();
 
-  const alfa = InventoryDb.fromPool(pool, ALFA.value);
-  const session = new PgSession(pool, ALFA);
+  const alfa = InventoryDb.fromPool(pool, ALFA.value, { applicationRole: TEST_APPLICATION_ROLE });
+  const session = new PgSession(pool, ALFA, TEST_APPLICATION_ROLE);
   const stocks = new PgStockRepository(session);
   const paused = gate();
   // El bloqueo es del adaptador real: lo unico que se agrega es la pausa con el par ya tomado.
@@ -290,8 +290,8 @@ test('two companies rebuild at the same time', async () => {
   await history(BETA, 'MOV-BETA', 7);
 
   const holdOpen = gate();
-  const alfa = InventoryDb.fromPool(pool, ALFA.value);
-  const beta = InventoryDb.fromPool(pool, BETA.value);
+  const alfa = InventoryDb.fromPool(pool, ALFA.value, { applicationRole: TEST_APPLICATION_ROLE });
+  const beta = InventoryDb.fromPool(pool, BETA.value, { applicationRole: TEST_APPLICATION_ROLE });
   const pausing = {
     run: (work, request) =>
       alfa.unitOfWork.run(async () => {

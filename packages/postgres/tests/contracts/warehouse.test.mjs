@@ -9,11 +9,11 @@ import {
 
 import { PgSession } from '../../dist/index.js';
 import { PgWarehouseReader, PgWarehouseWriter } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 
 const pool = createPool();
 const COMPANY = new CompanyId('warehouse-contract');
-const session = new PgSession(pool, COMPANY);
+const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
 const reader = new PgWarehouseReader(session);
 const writer = new PgWarehouseWriter(session);
 

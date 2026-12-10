@@ -10,12 +10,12 @@ import {
 
 import { PgSession } from '../../dist/index.js';
 import { PgLocationDirectory, PgLocationReader, PgLocationWriter } from '../../dist/index.js';
-import { createPool, resetDatabase } from '../support/database.mjs';
+import { TEST_APPLICATION_ROLE, createPool, resetDatabase } from '../support/database.mjs';
 import { seedWarehouse } from '../support/seed.mjs';
 
 const pool = createPool();
 const COMPANY = new CompanyId('location-contract');
-const session = new PgSession(pool, COMPANY);
+const session = new PgSession(pool, COMPANY, TEST_APPLICATION_ROLE);
 const reader = new PgLocationReader(session);
 const writer = new PgLocationWriter(session);
 const directory = new PgLocationDirectory(session);
