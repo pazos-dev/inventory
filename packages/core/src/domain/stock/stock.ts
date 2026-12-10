@@ -22,6 +22,10 @@ import type { LotId } from './value-objects/lot-id.js';
  * La fecha de actualizacion no vive aca: es una columna de la tabla que escribe la persistencia.
  * Asi una existencia leida de la base conserva la verdad de lo almacenado, en vez de que el
  * constructor la pise con la hora del request, y el dominio no carga con un reloj que no le toca.
+ *
+ * La version tampoco es identidad ni cantidad: es la cuenta de escrituras que la existencia lleva, y
+ * viaja con la entidad para que la escritura que sale de una lectura diga cual creyo leer. La
+ * identidad que todavia no tiene fila esta en `0`, asi que su primera escritura lleva `1`.
  */
 export class Stock {
   readonly articleId: ArticleId;
@@ -29,6 +33,7 @@ export class Stock {
   readonly lotId: LotId | null;
   readonly locationId: LocationId | null;
   readonly quantity: Quantity;
+  readonly version: number;
 
   constructor(dto: CreateStockDto) {
     this.articleId = new ArticleId(dto.articleId);
@@ -36,6 +41,7 @@ export class Stock {
     this.lotId = StockRules.lotOrNull(dto.lotId);
     this.locationId = StockRules.locationOrNull(dto.locationId);
     this.quantity = new Quantity(dto.quantity);
+    this.version = StockRules.version(dto.version);
     Object.freeze(this);
   }
 
@@ -86,6 +92,8 @@ export class Stock {
       lotId: this.lotId?.value ?? null,
       locationId: this.locationId?.value ?? null,
       quantity: quantity.value,
+      // La version que la fila va a tener una vez escrita, no la que tenia: quien escribe no la suma.
+      version: this.version + 1,
     });
   }
 }

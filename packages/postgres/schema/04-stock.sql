@@ -5,6 +5,10 @@ create table stock (
   lot_id       text,
   location_id  text,
   quantity     integer not null check (quantity >= 0),
+  -- La version es la cuenta de escrituras que la existencia lleva: `saveMany` la compara con la
+  -- guardada y rechaza la que no continua. La ausencia de fila cuenta como cero, asi que la primera
+  -- escritura guarda uno; el default es la version de una fila que nadie movio por ese camino.
+  version      integer not null default 0 check (version >= 0),
   -- `nulls not distinct` es la razon de existir de este indice: sin el, dos filas con lote nulo no
   -- colisionan y la idempotencia de la existencia se rompe para los articulos sin lote. La empresa va
   -- adelante porque la identidad de una existencia empieza por el almacen, y el almacen es de una.

@@ -48,6 +48,8 @@ function stock(
     lotId: lotId?.value ?? null,
     locationId: locationId?.value ?? null,
     quantity,
+    // La primera escritura de una identidad lleva la version uno: la ausencia cuenta como cero.
+    version: 1,
   });
 }
 

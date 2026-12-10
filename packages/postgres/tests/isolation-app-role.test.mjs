@@ -173,9 +173,10 @@ test('the stock identity with a null lot and location is per company', async () 
   await seedBoth();
   const identity = { articleId: 'ART-1', warehouseId: 'WH-1', lotId: null, locationId: null };
 
-  await alfa.stocks.repository.saveMany([new Stock({ ...identity, quantity: 5 })]);
-  await beta.stocks.repository.saveMany([new Stock({ ...identity, quantity: 7 })]);
-  await alfa.stocks.repository.saveMany([new Stock({ ...identity, quantity: 4 })]);
+  await alfa.stocks.repository.saveMany([new Stock({ ...identity, quantity: 5, version: 1 })]);
+  await beta.stocks.repository.saveMany([new Stock({ ...identity, quantity: 7, version: 1 })]);
+  // La segunda escritura de la misma empresa continua la version que dejo la primera.
+  await alfa.stocks.repository.saveMany([new Stock({ ...identity, quantity: 4, version: 2 })]);
 
   const { rows } = await pool.query('select company_id, quantity from stock order by company_id');
   assert.deepEqual(rows, [
@@ -188,8 +189,8 @@ test('a rebuild of one company leaves the projection of the other untouched unde
   await seedBoth();
   const identity = { articleId: 'ART-1', warehouseId: 'WH-1', lotId: 'LOT-1', locationId: 'LOC-1' };
 
-  await alfa.stocks.repository.saveMany([new Stock({ ...identity, quantity: 3 })]);
-  await beta.stocks.repository.saveMany([new Stock({ ...identity, quantity: 99 })]);
+  await alfa.stocks.repository.saveMany([new Stock({ ...identity, quantity: 3, version: 1 })]);
+  await beta.stocks.repository.saveMany([new Stock({ ...identity, quantity: 99, version: 1 })]);
 
   // La ventana exclusiva de una empresa y el borrado de la proyeccion, con el rol de la aplicacion.
   const rebuilt = await asApp(alfa, () => StockRebuild.run(alfa.stockRebuildDependencies()), {

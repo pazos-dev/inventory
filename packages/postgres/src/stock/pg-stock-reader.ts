@@ -19,9 +19,11 @@ type StockRow = {
   lot_id: string | null;
   location_id: string | null;
   quantity: number;
+  version: number;
 };
 
-const SELECT_STOCK = 'select article_id, warehouse_id, lot_id, location_id, quantity from stock';
+const SELECT_STOCK =
+  'select article_id, warehouse_id, lot_id, location_id, quantity, version from stock';
 
 /**
  * La terna que ordena la lectura y que el cursor continua: almacen, lote y ubicacion, con los nulos
@@ -65,6 +67,7 @@ function toStock(row: StockRow): Stock {
     lotId: row.lot_id,
     locationId: row.location_id,
     quantity: row.quantity,
+    version: row.version,
   });
 }
 

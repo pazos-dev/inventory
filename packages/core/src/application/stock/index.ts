@@ -1,6 +1,6 @@
 export type { AvailabilityKeyInput, AvailabilityPairInput } from './availability.js';
 export { AvailabilityQueries } from './availability.js';
-export { StockRebuildError } from './errors.js';
+export { StockRebuildError, StockVersionConflictError } from './errors.js';
 export type { StockIdentityParts } from './identity.js';
 export { lotIdentity, pairIdentity, stockIdentity } from './identity.js';
 export type { LotStockLevel, LotStockLevels } from './lot-availability.js';

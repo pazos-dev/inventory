@@ -21,6 +21,11 @@ export class StockError extends DomainError {
   ): StockError {
     return new StockError(message, 'InvalidStockMinimumError');
   }
+
+  /** Una version que no puede ser una cuenta de escrituras se rechaza al construirla. */
+  static invalidVersion(message = 'stock version must be a non-negative safe integer'): StockError {
+    return new StockError(message, 'InvalidStockVersionError');
+  }
 }
 
 /**

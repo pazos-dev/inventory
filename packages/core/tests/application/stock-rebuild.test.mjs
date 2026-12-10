@@ -377,6 +377,43 @@ test('rebuilding replaces a drifted stock instead of adding to it', async () => 
   assert.deepEqual(store.calls, { findMany: 0, findByArticle: 0, saveMany: 0, replaceAll: 1 });
 });
 
+test('the rebuilt stocks carry the version the history counts', async () => {
+  const history = createHistory([
+    movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 10 }),
+    movementOf('MOV-2', new Date('2026-01-02T00:00:00.000Z'), { quantity: 5 }),
+    movementOf('MOV-3', new Date('2026-01-03T00:00:00.000Z'), {
+      reason: 'sale',
+      originWarehouseId: first,
+      destinationWarehouseId: null,
+      quantity: 4,
+    }),
+    movementOf('MOV-4', new Date('2026-01-04T00:00:00.000Z'), {
+      destinationWarehouseId: second,
+      quantity: 7,
+    }),
+  ]);
+  const store = createStore();
+  const unitOfWork = createUnitOfWork();
+  // La version guardada no manda: la reconstruccion recalcula la suya contando el historial.
+  store.seed([
+    new Stock({
+      articleId: article,
+      warehouseId: first,
+      lotId: null,
+      locationId: null,
+      quantity: 999,
+      version: 41,
+    }),
+  ]);
+
+  const result = await rebuild(rebuildDeps({ history, store, unitOfWork: unitOfWork.unitOfWork }));
+  const summary = (items) =>
+    items.map((item) => `${item.warehouseId.value}|${item.quantity.value}|${item.version}`).sort();
+
+  assert.deepEqual(summary(result.stocks), [`${first}|11|3`, `${second}|7|1`]);
+  assert.deepEqual(summary(store.all()), summary(result.stocks));
+});
+
 test('rebuilding a history that drives a stock below zero fails with the movement id and writes nothing', async () => {
   const history = createHistory([
     movementOf('MOV-1', new Date('2026-01-01T00:00:00.000Z'), { quantity: 3 }),

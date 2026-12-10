@@ -1,33 +1,121 @@
 import type { CompanyId, Stock, StockPair, StockRepository } from '@pazos-dev/inventory-core';
-import { pairIdentity, stockIdentity } from '@pazos-dev/inventory-core';
+import {
+  ArticleId,
+  LocationId,
+  LotId,
+  pairIdentity,
+  StockVersionConflictError,
+  stockIdentity,
+  WarehouseId,
+} from '@pazos-dev/inventory-core';
 
 import { PgStockReader } from './pg-stock-reader.js';
 
-const COLUMNS = '(company_id, article_id, warehouse_id, lot_id, location_id, quantity)';
+/** Las columnas de la tabla en el orden en que las escriben los statements y las nombra la fuente. */
+const STOCK_COLUMNS =
+  '(company_id, article_id, warehouse_id, lot_id, location_id, quantity, version)';
 
-// Seis parametros por fila contra el tope de 65535 de Postgres: se escribe por tandas y una
+// Siete parametros por fila contra el tope de 65535 de Postgres: se escribe por tandas y una
 // reconstruccion grande no choca con el limite en vez de guardarse a medias.
 const ROWS_PER_STATEMENT = 1000;
+const COLUMNS_PER_ROW = 7;
+
+// La ausencia de fila cuenta como la version cero, asi que la primera escritura de una identidad
+// lleva la uno.
+const FIRST_WRITE_VERSION = 1;
+
+/** La fila que el statement no escribio: la clave que explica el rechazo y el previo que tenia. */
+type RejectedRow = {
+  article_id: string;
+  warehouse_id: string;
+  lot_id: string | null;
+  location_id: string | null;
+  version: number;
+  stored_version: number | null;
+};
 
 function placeholders(count: number): string {
   return Array.from({ length: count }, (_, index) => {
-    const first = index * 6;
+    const first = index * COLUMNS_PER_ROW;
     return (
-      `($${first + 1}, $${first + 2}, $${first + 3}, $${first + 4}, $${first + 5}, ` +
-      `$${first + 6})`
+      `($${first + 1}::text, $${first + 2}::text, $${first + 3}::text, $${first + 4}::text, ` +
+      `$${first + 5}::text, $${first + 6}::int, $${first + 7}::int)`
     );
   }).join(', ');
 }
 
+/** Las filas a escribir como una sola fuente con nombre, para los statements de esta tabla. */
+function askedRows(count: number): string {
+  return (
+    `(values ${placeholders(count)}) ` +
+    'as asked (company_id, article_id, warehouse_id, lot_id, location_id, quantity, version)'
+  );
+}
+
+/** Las cuatro columnas de la identidad, comparadas como las compara el indice unico de `stock`. */
+function sameIdentity(left: string, right: string): string {
+  return (
+    `${left}.company_id = ${right}.company_id ` +
+    `and ${left}.article_id = ${right}.article_id ` +
+    `and ${left}.warehouse_id = ${right}.warehouse_id ` +
+    `and ${left}.lot_id is not distinct from ${right}.lot_id ` +
+    `and ${left}.location_id is not distinct from ${right}.location_id`
+  );
+}
+
 /**
- * El indice unico de `stock` es `nulls not distinct` sobre esas cuatro columnas: el upsert lo
+ * El unico indice unico de `stock` es `nulls not distinct` sobre esas cuatro columnas: el upsert lo
  * nombra tal cual y encuentra la fila aunque el lote o la ubicacion sean null, sin centinelas.
+ *
+ * Sin comparacion de version: es la escritura de `replaceAll`, y ahi la version la decide la
+ * reconstruccion, que calculo el valor.
  */
 function upsertSql(count: number): string {
   return (
-    `insert into stock ${COLUMNS} values ${placeholders(count)} ` +
-    'on conflict (company_id, article_id, warehouse_id, lot_id, location_id) ' +
-    'do update set quantity = excluded.quantity'
+    `insert into stock ${STOCK_COLUMNS} select asked.* from ${askedRows(count)} ` +
+    'on conflict (company_id, article_id, warehouse_id, lot_id, location_id) do update ' +
+    'set quantity = excluded.quantity, version = excluded.version'
+  );
+}
+
+/**
+ * La escritura que compara y escribe en un solo statement, y devuelve la clave que no escribio.
+ *
+ * El `where` de la fuente deja afuera la fila que no continua su version: no hay fila y la escritura
+ * no es la primera, o la fila no esta en `V - 1`. El `where` del `do update` repite la comparacion
+ * contra la version que la fila tiene al bloquearla, que es la unica que vale si otra transaccion la
+ * movio despues de la foto. Con los dos, ni la identidad que todavia no existe ni la que ya existe
+ * pueden pisarse en silencio.
+ *
+ * La lectura de abajo no se puede separar del statement: `written` no ve lo que escribio y el resto
+ * de la consulta tampoco, asi que `stored` es el valor previo de la clave. Por eso el rechazo sale
+ * con la clave y las dos versiones exactas en un viaje, y sin ventana entre la comparacion y la
+ * escritura.
+ */
+function compareAndWriteSql(count: number): string {
+  return (
+    `with asked ${STOCK_COLUMNS} as (values ${placeholders(count)}), ` +
+    'written as (' +
+    `insert into stock ${STOCK_COLUMNS} ` +
+    'select asked.company_id, asked.article_id, asked.warehouse_id, asked.lot_id, ' +
+    'asked.location_id, asked.quantity, asked.version ' +
+    'from asked ' +
+    `where asked.version = ${FIRST_WRITE_VERSION} or exists (` +
+    'select 1 from stock stored ' +
+    `where ${sameIdentity('stored', 'asked')} and stored.version = asked.version - 1) ` +
+    'on conflict (company_id, article_id, warehouse_id, lot_id, location_id) do update ' +
+    'set quantity = excluded.quantity, version = excluded.version ' +
+    'where stock.version = excluded.version - 1 ' +
+    'returning company_id, article_id, warehouse_id, lot_id, location_id' +
+    ') ' +
+    'select asked.article_id, asked.warehouse_id, asked.lot_id, asked.location_id, ' +
+    'asked.version, stored.version as stored_version ' +
+    'from asked left join stock stored ' +
+    `on ${sameIdentity('stored', 'asked')} ` +
+    `where not exists (select 1 from written where ${sameIdentity('written', 'asked')}) ` +
+    // Una sola clave alcanza para rechazar el lote, y el orden la vuelve la misma en cualquier corrida.
+    'order by asked.article_id, asked.warehouse_id, asked.lot_id nulls first, ' +
+    'asked.location_id nulls first limit 1'
   );
 }
 
@@ -39,6 +127,7 @@ function valuesOf(company: CompanyId, stocks: readonly Stock[]): unknown[] {
     stock.lotId?.value ?? null,
     stock.locationId?.value ?? null,
     stock.quantity.value,
+    stock.version,
   ]);
 }
 
@@ -50,6 +139,20 @@ function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
   }
 
   return [...byIdentity.values()];
+}
+
+/** El error que explica la fila que el statement no escribio, con la clave y las dos versiones. */
+function rejectionOf(row: RejectedRow): StockVersionConflictError {
+  const key = {
+    articleId: new ArticleId(row.article_id),
+    warehouseId: new WarehouseId(row.warehouse_id),
+    lotId: row.lot_id === null ? null : new LotId(row.lot_id),
+    locationId: row.location_id === null ? null : new LocationId(row.location_id),
+  };
+
+  return row.stored_version === null
+    ? StockVersionConflictError.withoutRow(key, row.version)
+    : StockVersionConflictError.stale(key, row.version, row.stored_version);
 }
 
 /**
@@ -83,16 +186,29 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
     });
   }
 
+  /**
+   * Un lote puede traer la misma identidad dos veces y un solo `insert ... on conflict` no puede
+   * tocar la misma fila dos veces (Postgres responde 21000): se escribe una vez, con la ultima
+   * version y la ultima cantidad, que es lo mismo que dejaria escribirlas en orden.
+   *
+   * Cada tanda compara y escribe en el mismo statement, y la que no escribe todo lo que trae rechaza
+   * el lote entero: la transaccion se deshace y no queda la mitad aplicada.
+   */
   async saveMany(stocks: readonly Stock[]): Promise<void> {
-    // Un lote puede traer la misma identidad dos veces y un solo `insert ... on conflict` no puede
-    // tocar la misma fila dos veces (Postgres responde 21000): se escribe una vez, con la ultima
-    // cantidad, que es lo mismo que dejaria escribirlas en orden.
     const distinct = distinctByIdentity(stocks);
 
     return this.#writing(async (company) => {
       for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
         const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
-        await this.session.query(upsertSql(batch.length), valuesOf(company, batch));
+        const { rows } = await this.session.query<RejectedRow>(
+          compareAndWriteSql(batch.length),
+          valuesOf(company, batch),
+        );
+        const [rejected] = rows;
+
+        if (rejected !== undefined) {
+          throw rejectionOf(rejected);
+        }
       }
     });
   }
@@ -108,7 +224,12 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
       // El borrado alcanza solo a las filas de la empresa: la reconstruccion de una no reescribe las
       // demas, que ni siquiera ve.
       await this.session.query('delete from stock where company_id = $1', [company.value]);
-      await this.saveMany(distinct);
+
+      // La version que trae cada existencia se escribe tal cual: la reconstruccion la calculo.
+      for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
+        const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
+        await this.session.query(upsertSql(batch.length), valuesOf(company, batch));
+      }
     };
 
     // Dentro de la ventana exclusiva —la de la reconstruccion— la reescritura la hereda.

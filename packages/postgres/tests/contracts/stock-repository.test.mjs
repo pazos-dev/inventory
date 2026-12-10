@@ -50,13 +50,15 @@ stockRepositoryContract({ createRepository });
 
 const article = new ArticleId('ART-1');
 
-function stock(lotId, quantity) {
+// La primera escritura de una identidad lleva la version uno: la ausencia de fila cuenta como cero.
+function stock(lotId, quantity, version = 1) {
   return new Stock({
     articleId: article.value,
     warehouseId: 'WH-1',
     lotId,
     locationId: null,
     quantity,
+    version,
   });
 }
 
@@ -66,7 +68,8 @@ test('the stock upsert keeps one row for an identity whose lot is null', async (
   const repository = new PgStockRepository(session);
 
   await repository.saveMany([stock(null, 5)]);
-  await repository.saveMany([stock(null, 9)]);
+  // La segunda escritura continua la version que la primera dejo guardada.
+  await repository.saveMany([stock(null, 9, 2)]);
 
   // El upsert nombro el indice `nulls not distinct`: dos filas con lote nulo colisionan, asi que la
   // identidad sigue siendo una y el lote guardado sigue siendo nulo.
@@ -75,6 +78,7 @@ test('the stock upsert keeps one row for an identity whose lot is null', async (
   assert.equal(found.length, 1);
   assert.equal(found[0]?.lotId, null);
   assert.equal(found[0]?.quantity.value, 9);
+  assert.equal(found[0]?.version, 2);
 });
 
 test('replaceAll runs inside the transaction the caller opened', async () => {
@@ -132,13 +136,14 @@ function inbound(id, quantity, destinationLocationId = 'LOC-1') {
 
 // La identidad de la existencia incluye la ubicacion: el efecto del movimiento y la fila que la prueba
 // escribe tienen que coincidir, o el total que se compara son dos existencias distintas.
-function storedAt(locationId, quantity) {
+function storedAt(locationId, quantity, version = 1) {
   return new Stock({
     articleId: article.value,
     warehouseId: 'WH-1',
     lotId: null,
     locationId,
     quantity,
+    version,
   });
 }
 
@@ -187,8 +192,10 @@ test('a rebuild window cannot lose a movement its snapshot never saw', async () 
       registered = otherUnitOfWork.run(async () => {
         const current = await otherStocks.findByArticle(article, { limit: 10, offset: 0 });
         const total = current.reduce((sum, each) => sum + each.quantity.value, 0);
+        // El registro escribe la version siguiente a la que leyo, como cualquier escritura viva.
+        const version = (current[0]?.version ?? 0) + 1;
         await otherMovements.insert(inbound('MOV-2', 5));
-        await otherStocks.saveMany([storedAt('LOC-1', total + 5)]);
+        await otherStocks.saveMany([storedAt('LOC-1', total + 5, version)]);
       });
 
       // El registro no puede avanzar mientras la ventana esta abierta: si avanzara, su movimiento

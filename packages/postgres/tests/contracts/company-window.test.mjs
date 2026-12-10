@@ -124,6 +124,7 @@ async function history(company, id, quantity) {
       lotId: 'LOT-1',
       locationId: 'LOC-1',
       quantity,
+      version: 1,
     }),
   ]);
 }

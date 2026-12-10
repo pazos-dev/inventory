@@ -77,7 +77,7 @@ un esquema nuevo y una base nueva.
 | T2 | S2 | Cursor en la lectura de existencias por articulo | `feat(core,postgres)!: pagina las existencias por articulo` |
 | T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expose the computed available quantity` (`c01f24a`) |
 | T4 | S5 | Asignacion FIFO por lote + puerto del orden de ingreso | `feat(core,postgres): impute the commitment by lot in arrival order` |
-| T5 | S6 | `version` en `stock`, conflicto con nombre propio, rebuild | `feat(core,postgres)!: versiona la existencia contra la actualizacion perdida` |
+| T5 | S6 | `version` en `stock`, conflicto con nombre propio, rebuild | `feat(core,postgres)!: version the stock row against the lost update` |
 
 ## Log
 
@@ -196,3 +196,53 @@ quedaba comprometido por encima de su fisica y el sobrante caia en un lote mas n
 que el FIFO tiene que evitar. Caso nuevo: un lote con 5 fisicos, una reserva nombrada de 4 y una de 3
 sin lote deja 1 al lote viejo y 2 al nuevo —falla con el codigo del worker, pasa con el arreglo—.
 Verificado despues del arreglo: `pnpm check` verde, core 429 casos y postgres 192 con base real.
+
+L14 — T5 en marcha. S6 fija el que y no el como; esto es lo que se decide antes de escribir:
+
+- **La version vive en la entidad.** `Stock` gana `readonly version: number`, con `0` en la
+  construccion y en `Stock.zero`. `increase` y `decrease` devuelven una existencia con `version + 1`:
+  el numero que la fila va a tener una vez escrita, no el que tenia. Asi el dominio puede probarse
+  sin base y `replaceAll` escribe lo que la reconstruccion calculo.
+- **El invariante es del puerto.** `saveMany` acepta una existencia con version `V` si la fila
+  guardada tiene exactamente `V − 1`, o si no hay fila y `V` es `0`; cualquier otra cosa rechaza el
+  lote entero —no una parte— con un error con nombre propio del concepto, que lleva la clave y las dos
+  versiones. `replaceAll` no compara: es la reconstruccion, que es dueña del valor que escribe.
+- **Reconstruir reinicia los contadores y eso es seguro** porque la reconstruccion corre en su ventana
+  exclusiva: mientras dura, nada mas escribe existencias, asi que no hay escritor viejo que pueda
+  pasar con una version reseteada. La version que escribe es la que la proyeccion calculo (cero), y
+  quien tenga una existencia en la mano despues de una reconstruccion tiene que releerla.
+- **Sin migraciones**: esquema nuevo, `version integer not null default 0`.
+
+L15 — El worker que tomo T5 freno antes de escribir porque L14 se contradecia, y tenia razon: si
+`Stock.zero` vale `0` y `increase` devuelve `version + 1`, la primera escritura de una identidad nueva
+—que un movimiento crea con `Stock.zero` y aplica enseguida— lleva `1`, y la clausula «no hay fila y
+`V` es `0`» la rechazaba. Ninguna existencia se habria podido crear nunca por el camino vivo.
+
+Decision (opcion A, la que menos se aparta): **la ausencia de fila es la version `0`**. El invariante
+queda uniforme —`saveMany` acepta `V` si el valor previo, la fila guardada **o la ausencia**, es
+exactamente `V − 1`— y la primera escritura de una identidad nueva lleva `1`. Se caen dos frases de
+L14: el caso especial «no hay fila y `V` es `0`» y el «reconstruye en cero». La reconstruccion
+recalcula la version contando su historial, asi que una existencia con `N` movimientos lleva `N`, igual
+que el camino vivo. Eso ademas cierra mejor el agujero que L14 justificaba con la ventana exclusiva:
+despues de una reconstruccion, un escritor viejo con `V = 1` no pasa contra una fila con `N ≠ 0`.
+
+L16 — T5 cerrada, y con ella las seis specs. La version vive en `Stock` (`readonly version`, `0` al
+construir y en `zero`, `+1` en `increase`/`decrease`, viaja en el DTO de creacion para que una lectura
+conserve la guardada), la ausencia de fila cuenta como `0` en el invariante del puerto, y `saveMany`
+rechaza el lote entero con `StockVersionConflictError` —clave, version y version guardada— mientras
+`replaceAll` escribe lo que recibe sin comparar. En Postgres la comparacion y la escritura son **una
+sola sentencia** (CTE con `values`, `on conflict … do update … where stock.version = excluded.version -
+1` y una cola que devuelve la fila salteada con su version previa): no hay ventana entre comparar y
+escribir, y el primer intento del worker —upsert con guarda mas una lectura de diagnostico— nombraba
+la clave equivocada porque veia su propia escritura. La reconstruccion cuenta su historial: `N`
+movimientos dejan la version en `N`, igual que el camino vivo.
+
+Verificado: `pnpm check` verde con core **439** casos y postgres **198** contra base real (eran 429 y
+192 antes de T5), RED observado en dominio, en la suite de puerto con el doble y en la base antes de
+cada arreglo, y un diferencial de las suites que el pedido no nombraba: 274/274 identicas contra el
+commit base. El bullet de `Pendiente` que decia que la actualizacion perdida no estaba defendida quedo
+reescrito: ahora dice que la defiende la version y que sigue sin defenderse lo que cruce dos filas.
+
+Estado de la feature: S1-S6 entregadas en la rama `feat/disponible-y-contratos` sobre `master`, en
+cortes por tarea. Queda **una decision del humano**, no trabajo: la forma de entrega (una PR por tarea
+o la rama entera), porque la rama ya suma mas de 4.000 lineas de autoria en seis commits.
