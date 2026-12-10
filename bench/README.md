@@ -34,7 +34,10 @@ adelante en la clave de todas —`(company_id, id)` en `warehouse`, `location`, 
 `nulls not distinct` de `stock` sobre `(company_id, article_id, warehouse_id, lot_id, location_id)`—, y
 cada una tiene RLS con `using (company_id = current_company())`. La base del bench se conecta como
 dueña de las tablas, que **no** queda sujeta a las políticas (`enable` y no `force`); lo que el bench
-mide es el aislamiento de las consultas, que filtran por su cuenta. Que una empresa no vea las filas de
+mide es el aislamiento de las consultas, que filtran por su cuenta. Por eso arma el motor con
+`applicationRole: 'not-checked'`: con el default, la primera transacción acotada rechazaría esa
+conexión con `ApplicationRoleReachesAllError` (ver «El rol de la aplicación» en el README del
+adaptador). Que una empresa no vea las filas de
 otra lo prueba la suite de aislamiento (`packages/postgres/tests/isolation.test.mjs`), que consulta con
 el rol de la aplicación —no con el dueño, a quien RLS no alcanza—, no el bench.
 

@@ -254,6 +254,75 @@ del sistema.
 **El paquete no trae Docker** ni un `docker-compose.yml`: la base es el Postgres que ya está instalado,
 o la que diga `DATABASE_URL`.
 
+## El rol de la aplicación
+
+El aislamiento tiene dos capas: cada consulta del adaptador filtra por `company_id`, y cada tabla tiene
+RLS contra `current_company()`. La segunda **no alcanza al dueño de las tablas**:
+`schema/07-row-level-security.sql` usa `enable` y no `force`, que es a propósito —es lo único que deja a
+la reconstrucción global enumerar empresas— y a la vez la forma de perder esa capa sin que nada falle.
+Con el dueño, los filtros por empresa siguen andando y las políticas no: el día que una consulta olvide
+el filtro no hay nada detrás, y nada lo avisa.
+
+Por eso el despliegue necesita **dos roles** y una instancia acotada comprueba el suyo.
+
+### El guardia
+
+Una instancia acotada —`connect`, `fromPool`— comprueba en su **primera transacción** que su rol no
+alcance todas las filas: `rolsuper`, `rolbypassrls`, o dueño de las tablas sin `force`. Si las alcanza
+rechaza con `ApplicationRoleReachesAllError`, y el mensaje dice qué hacer.
+
+Se pregunta **una sola vez por instancia**: la respuesta —incluso un rechazo— queda cacheada, así que
+una instancia rota no vuelve a consultar el catálogo en cada transacción. El chequeo corre antes del
+`begin` y antes de la ventana de la empresa, así que no abre trabajo que después haya que deshacer, y
+la conexión vuelve al pool.
+
+El motor de sistema —`connectSystem`, `fromPoolSystem`— **no** se comprueba: es el que necesita
+esa conexión para la reconstrucción global, y ya rechaza la contraria con
+`MaintenanceConnectionRequiredError`. El chequeo lee `current_user` y el dueño de `warehouse`, así que
+la conexión de la aplicación necesita ese esquema en su `search_path` —el mismo que necesita para
+trabajar—.
+
+`applicationRole: 'not-checked'` apaga el guardia:
+
+```ts
+type ScopedEngineOptions = { applicationRole?: 'required' | 'not-checked' };
+
+// Solo para pruebas que comparten la conexión de dueño del clúster descartable: en un despliegue es
+// quedarse sin la segunda capa de aislamiento.
+const db = InventoryDb.fromPool(pool, 'ACME', { applicationRole: 'not-checked' });
+```
+
+Las suites del paquete lo apagan con `TEST_APPLICATION_ROLE` (`tests/support/database.mjs`) porque
+miden el adaptador y no la política; `tests/application-role.test.mjs` mide el guardia y
+`tests/isolation-app-role.test.mjs` mide la política, cada una con su conexión.
+
+### Los dos roles
+
+Uno para la aplicación, sin privilegios de más, y uno para el mantenimiento —dueño de las tablas, o
+`bypassrls`—, que es el único que puede aplicar el esquema y correr la reconstrucción global:
+
+```sql
+create role inventory_owner login password '...';
+create role inventory_app   login password '...';
+
+-- psql "postgres://inventory_owner:...@host:5432/inventory" -f schema.sql
+
+grant usage on schema public to inventory_app;
+grant select, insert, update, delete on
+  warehouse, location, movement, stock, stock_minimum, reservation
+to inventory_app;
+grant usage, select on all sequences in schema public to inventory_app;
+```
+
+| Quién | Rol | Para qué |
+| --- | --- | --- |
+| La aplicación | `inventory_app` | `InventoryDb.connect`/`fromPool`; el guardia exige que no alcance todas las filas |
+| El mantenimiento | `inventory_owner` | `psql -f schema.sql` y `connectSystem`/`fromPoolSystem` para `rebuildAll` |
+
+Los grants son los que el adaptador necesita y **nada más**: sin `usage` en el esquema la conexión no
+resuelve los nombres, y sin `usage` en las secuencias no puede insertar. Si `public` no está en el
+`search_path` del rol, la conexión de la aplicación lo fija al conectarse (`options=-csearch_path=...`).
+
 ## Los contratos
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
@@ -317,9 +386,9 @@ cursor es `null` y no hay nada que comprobar.
   `insert` hasta tres intentos, porque el conflicto pudo ser de una transacción deshecha, y si la
   fila guardada nunca aparece falla con `MovementReadBackError` en vez de reintentar para siempre.
 - **Los errores del adaptador son del catálogo.** `SnapshotUnavailableError`,
-  `ExclusiveWindowUnavailableError` y `MovementReadBackError` extienden el `ApplicationError` del
-  core: quien atrapa `ApplicationError` los clasifica sin importar la clase, y `name` sigue diciendo
-  cuál es.
+  `ExclusiveWindowUnavailableError`, `MovementReadBackError`, `MaintenanceConnectionRequiredError` y
+  `ApplicationRoleReachesAllError` extienden el `ApplicationError` del core: quien atrapa
+  `ApplicationError` los clasifica sin importar la clase, y `name` sigue diciendo cuál es.
 - **`article_id` y `lot_id` no tienen clave foránea.** El artículo y el lote son identificadores
   opacos de otros módulos; una clave foránea acá ataría dos modelos que no se conocen. Las claves
   foráneas que existen son las de `warehouse_id` y `location_id`.
