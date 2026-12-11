@@ -317,8 +317,8 @@ repartidos en el historial, que es el caso realista.
 Arreglado sin tocar el puerto ni la semantica: cada identidad se resuelve con una subconsulta
 correlacionada —el `min(recorded_seq)` de su tramo en el indice— y el lote se compara con **igualdad**,
 con el caso sin lote en una segunda consulta con `is null`. Resultado con el mismo millon de movimientos
-y los lotes repartidos: **22,5 ms** de mediana, `Index Cond` sobre las cuatro columnas y 500 busquedas de
-indice, ninguna fila ordenada. Los cinco casos de contrato del puerto siguen verdes, sin cambios.
+y los lotes repartidos: **22 a 53 ms** de mediana segun la carga de la maquina, `Index Cond` sobre las
+cuatro columnas y 500 busquedas de indice, ninguna fila ordenada. Los cinco casos de contrato del puerto siguen verdes, sin cambios.
 
 **El resto, medido y sin sorpresas** (1.000.000 de movimientos, 500 existencias, 200 reservas):
 `findByPairs` 9,2 ms; pagina por keyset de 101 filas 6,6 ms; `findMany` de una clave 4,0 ms;
@@ -341,3 +341,19 @@ costo nuevo: la regla del catalogo —un codigo de lote pertenece a una partida 
 que sostiene el criterio, y por eso queda escrita. Si algun dia el catalogo empieza a reciclar codigos,
 esto vuelve a ser una decision abierta y la opcion correcta seria la edad desde el ultimo agotamiento,
 que pide caminar el historial del lote.
+
+L22 — Correccion de los cinco hallazgos de la revision del corte de rendimiento, todos de legibilidad y
+todos reales: (a) el sembrado del banco clavaba el tramo en 2.000 movimientos, asi que por encima del
+millon **los codigos de lote se repetian** y el ejemplo documentado de 5.000.000 sembraba justo la
+reentrada que el catalogo no permite —ahora el tramo se deriva de la escala y con un millon se siembran
+500 lotes distintos, verificado con `count(distinct)`—; (b) la «mediana» tomaba el elemento de arriba en
+muestras pares, ahora promedia los dos del medio; (c) el `EXPLAIN` usaba una copia a mano de la consulta
+del adaptador y ahora pide el plan de `FIRST_ENTRY_ORDER_SQL`, que es el texto que el adaptador ejecuta;
+(d) `#firstEntryOf` recibe una rama tipada y no un predicado SQL como texto; y (e) los numeros del JSDoc
+y del README ahora dicen el rango medido —**22 a 53 ms**— en vez de una cifra clavada, porque la mediana
+depende de la carga de la maquina aunque el plan sea el mismo.
+
+Tambien quedo un dato honesto que no estaba: una corrida de `pnpm check` fallo en
+`a registration of another company does not wait for the rebuild window`, y no se reprodujo ni aislada
+ni en la suite completa despues (205/205 dos veces). Es una prueba de ventana por tiempo, y queda como
+sospecha de inestabilidad, no como defecto confirmado.

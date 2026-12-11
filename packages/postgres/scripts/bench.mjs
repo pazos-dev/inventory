@@ -2,7 +2,13 @@ import { Pool } from 'pg';
 
 import { CompanyId, ArticleId, LocationId, LotId, Quantity, WarehouseId } from '@pazos-dev/inventory-core';
 
-import { PgLotArrivalReader, PgSession, PgStockReader, PgStockRepository } from '../dist/index.js';
+import {
+  FIRST_ENTRY_ORDER_SQL,
+  PgLotArrivalReader,
+  PgSession,
+  PgStockReader,
+  PgStockRepository,
+} from '../dist/index.js';
 import { ensureDatabase } from './ensure-database.mjs';
 import { readSchemaSql } from './schema-sql.mjs';
 
@@ -34,8 +40,10 @@ function line(label, value) {
 
 function median(values) {
   const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
 
-  return sorted[Math.floor(sorted.length / 2)];
+  // Con una cantidad par de muestras la mediana es el promedio de las dos del medio, no la de arriba.
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 async function timed(run) {
@@ -76,14 +84,20 @@ async function seed(pool) {
     [COMPANY, LOCATION, WAREHOUSE],
   );
 
+  // Los lotes entran repartidos en el historial y **no se repiten**: el tramo de cada uno se deriva
+  // de la escala pedida, asi que la identidad de un lote sigue siendo unica a cualquier cantidad de
+  // movimientos. Si el tramo fuera una constante, con mas historial los codigos se reciclarian y el
+  // banco sembraria justo la reentrada que el catalogo no permite.
+  const blockSize = Math.max(1, Math.ceil(movements / LOTS));
+
   const started = process.hrtime.bigint();
   await pool.query(
     `insert into movement (company_id, id, article_id, reason, destination_warehouse_id,
                            destination_lot_id, quantity, occurred_at)
-     select $1, 'MOV-' || g, $2, 'purchase', $3, 'LOT-' || (((g - 1) / 2000) % $4 + 1), 1,
+     select $1, 'MOV-' || g, $2, 'purchase', $3, 'LOT-' || (((g - 1) / $5) + 1), 1,
             '2026-01-01T00:00:00Z'::timestamptz
-       from generate_series(1, $5) g`,
-    [COMPANY, ARTICLE, WAREHOUSE, LOTS, movements],
+       from generate_series(1, $4) g`,
+    [COMPANY, ARTICLE, WAREHOUSE, movements, blockSize],
   );
   const seeding = Number(process.hrtime.bigint() - started) / 1_000_000;
 
@@ -137,24 +151,12 @@ async function main() {
   console.log('');
 
   line('firstEntryOrder (500 lotes)', await timed(() => arrivals.firstEntryOrder(keys)));
-  console.log(`    ${await plan(pool,
-    `select asked.article_id,
-            asked.warehouse_id as destination_warehouse_id,
-            asked.lot_id as destination_lot_id,
-            (select min(movement.recorded_seq)
-               from movement
-              where movement.company_id = $1
-                and movement.article_id = asked.article_id
-                and movement.destination_warehouse_id = asked.warehouse_id
-                and movement.destination_lot_id = asked.lot_id) as first_seq
-       from unnest($2::text[], $3::text[], $4::text[])
-         as asked (article_id, warehouse_id, lot_id)`,
-    [
-      COMPANY,
-      keys.map((key) => key.articleId.value),
-      keys.map((key) => key.warehouseId.value),
-      keys.map((key) => key.lotId.value),
-    ])}\n`);
+  console.log(`    ${await plan(pool, FIRST_ENTRY_ORDER_SQL.withLot, [
+    COMPANY,
+    keys.map((key) => key.articleId.value),
+    keys.map((key) => key.warehouseId.value),
+    keys.map((key) => key.lotId.value),
+  ])}\n`);
 
   const stockKey = { ...keys[0], locationId: new LocationId(LOCATION) };
 
