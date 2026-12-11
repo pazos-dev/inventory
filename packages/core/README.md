@@ -85,11 +85,12 @@ valores (§Reconstruir la existencia desde el historial). La lectura inversa tam
 lote, y es la pregunta que decide si la ubicación se puede borrar (§Ubicaciones físicas).
 
 La clave con la que el core correlaciona esa identidad en memoria la exporta
-`stockIdentity(articleId, parts)`, y la del par artículo + almacén —la de los mínimos, las reservas
-y el bloqueo del registro— `pairIdentity(articleId, warehouseId)`. Las dos devuelven un JSON de los
-valores y no una concatenación, así ningún identificador puede fabricar la clave de otro partiendo
-el separador. Un adaptador que guarde claves en memoria tiene que usar las mismas: dos claves
-distintas para la misma existencia serían dos existencias.
+`stockIdentity(articleId, parts)`, la del par artículo + almacén —la de los mínimos, las reservas y el
+bloqueo del registro— `pairIdentity(articleId, warehouseId)`, y la del lote dentro de un almacén —la
+del orden de ingreso (§Reparto por lote)— `lotIdentity(articleId, warehouseId, lotId)`. Las tres
+devuelven un JSON de los valores y no una concatenación, así ningún identificador puede fabricar la
+clave de otro partiendo el separador. Un adaptador que guarde claves en memoria tiene que usar las
+mismas: dos claves distintas para la misma existencia serían dos existencias.
 
 ### Lotes
 
@@ -103,7 +104,7 @@ lote es una existencia válida y completa, no una existencia incompleta ni un co
 confunde con ninguna de las que sí tienen lote, y todo lo que funcionaba sin lote sigue
 funcionando con `null`.
 
-**No hay asignación automática.** No hay FIFO, FEFO ni un puerto que reparta una salida entre lotes: quien registra el movimiento declara el lote de cada lado, y omitirlo significa que el movimiento toca la existencia sin lote. Repartir una salida entre varios lotes es una decisión que hoy no existe en el core; cuando exista, será una operación explícita, no un efecto implícito de registrar un movimiento.
+**No hay asignación automática de una salida.** No hay FIFO, FEFO ni un puerto que reparta una salida entre lotes: quien registra el movimiento declara el lote de cada lado, y omitirlo significa que el movimiento toca la existencia sin lote. Repartir una salida entre varios lotes es una decisión que hoy no existe en el core; cuando exista, será una operación explícita, no un efecto implícito de registrar un movimiento. Lo que sí existe es el reparto **de la lectura**: el disponible por lote imputa lo reservado por FIFO (§Reparto por lote), y eso no mueve ninguna existencia.
 
 Lo que sí existe es la **política de lote por artículo** (§Política de lote por artículo): el
 catálogo dice si el artículo se sigue por lote, y eso decide si el movimiento puede o debe
@@ -654,6 +655,7 @@ la foto de las existencias y la de las reservas pueden no coincidir.
 | --- | --- | --- |
 | `exact({ articleId, warehouseId, lotId?, locationId? })` | `findMany` con esa clave y `findActiveFor` con el par: una lectura por puerto | La disponible de **una existencia**: lo físico de ese lote en esa ubicación menos lo comprometido contra ella. Una clave sin fila de existencia responde física `0` con lo comprometido tal cual. |
 | `byPair({ articleId, warehouseId })` | `findByPairs` y `findActiveFor`, las dos con el par | La disponible del **par**: todas sus existencias menos todas sus reservas, cruzando lotes y ubicaciones. Es la pregunta de quien solo conoce el almacén. |
+| `LotAvailabilityQueries.byPair({ articleId, warehouseId })` | `findByPairs`, `findActiveFor` y `firstEntryOrder`: una lectura de cada uno | Lo mismo que la anterior **y** su reparto por lote: los tres niveles del par más `lots`, una entrada por lote —o sin lote— con sus tres niveles, asignada por FIFO (§Reparto por lote). |
 
 **Una reserva sin lote o sin ubicación es «cualquiera» y no se imputa a una existencia concreta.**
 `exact` se queda solo con las reservas que nombran lote **y** ubicación iguales a la clave; una que
@@ -671,6 +673,45 @@ viaja en el pedido: el dominio no lee reloj y quien barre las vencidas ya movió
 
 **Lo comprometido se informa tal cual y la disponible se recorta.** Si las reservas superan a la
 existencia, `reserved` aparece con su número y `available` en `0`, nunca negativo.
+
+### Reparto por lote: la asignación FIFO
+
+`LotAvailabilityQueries` responde lo mismo que `AvailabilityQueries.byPair` y además **el reparto por
+lote** de esas cifras, que es la pregunta de quien solo conoce el almacén: «si solo se da almacén
+descuenta por FIFO». Recibe un **tercer** puerto —`LotArrivalReader`, el orden de ingreso— y por eso
+es una clase aparte: `AvailabilityQueries` sigue recibiendo dos y sus llamadores no cambian.
+
+| Operación | Pide | Resultado |
+| --- | --- | --- |
+| `byPair({ articleId, warehouseId })` | `findByPairs`, `findActiveFor` y `firstEntryOrder`, una lectura de cada uno | `LotStockLevels`: `physical`, `reserved` y `available` del par —los mismos números que `AvailabilityQueries.byPair`— más `lots`, una entrada por identidad, `{ lotId, physical, reserved, available }`, en el orden de ingreso. |
+
+**El orden de ingreso lo da el historial.** `LotArrivalReader.firstEntryOrder(keys)` responde el
+número de secuencia del **primer ingreso** de cada identidad —`lotIdentity(articleId, warehouseId,
+lotId)`, sin la ubicación: el ingreso es del lote al almacén—, la única noción de orden que el
+inventario tiene. No es la fecha del negocio: `occurredAt` puede llegar desordenada y el orden que
+existió es el de registro. Un lote cuya llegada el historial no tiene va **después** de todos los que
+sí aparecen —no puede probar que sea más viejo—, con el id como desempate para que dos corridas den
+el mismo orden. FEFO queda afuera: necesita el vencimiento del lote, que es del catálogo.
+
+**Una reserva que nombra lote se imputa a ese lote, cruce la ubicación que cruce.** El lote es lo que
+se eligió y la ubicación no lo cambia; la física de un lote suma todas sus ubicaciones, porque el
+reparto es entre lotes. Una reserva que nombra una ubicación en la que ese lote no está también se
+imputa al lote.
+
+**Lo que no nombra lote se reparte por FIFO, sin pasar la física de cada lote.** La reserva sin lote
+es «cualquiera» —la ubicación no la imputa— y lo comprometido se asigna del lote más viejo al más
+nuevo, con el tope de la física de cada uno: el reparto no descuenta lo que una reserva con lote ya
+se llevó de ese lote. Lo que no entra en ninguno sigue contando en el total del par y se informa como
+la parte **sin lote**, la única entrada que puede existir sin cantidad física.
+
+**La existencia sin lote se informa aparte.** `lotId: null` es una identidad más: participa del
+reparto en **su** lugar del orden y aparece con su física y lo que le tocó.
+
+**Los totales no pueden divergir.** La suma de `physical` de las entradas es el `physical` del par y
+la de `reserved` es su `reserved`: las dos cifras del par salen de `totalQuantity` sobre las mismas
+lecturas y el disponible de `availableLevel`, así que no hay aritmética nueva que pueda decir algo
+distinto. Cada entrada se recorta en cero por su lado: un lote sobre-comprometido muestra `0`
+disponible y lo comprometido tal cual.
 
 ### Reconstruir la existencia desde el historial
 
@@ -795,8 +836,9 @@ transacción—, no del caso de uso.
   pero una fila insertada antes del punto se repite o se saltea con `offset` y no con cursor. Cambiar
   de contrato es del puerto, no del caso de uso.
 - **Aplicar movimientos sobre la existencia**: ya está en `MovementCommands.register`.
-- **Políticas de asignación de lote (FIFO/FEFO)**: el lote lo declara quien registra el movimiento.
-  Repartir una cantidad entre lotes es otra operación y no se implementa acá.
+- **Políticas de asignación de lote al registrar (FIFO/FEFO)**: el lote lo declara quien registra el
+  movimiento. Repartir una cantidad entre lotes al escribir es otra operación y no se implementa acá;
+  la lectura sí reparte, con el FIFO del disponible por lote (§Reparto por lote).
 - **Existencias por ubicación**: `findByLocation` devuelve todo lo que la ubicación guarda, sin
   paginar ni prometer orden, porque solo lo usa el borrado de la ubicación para decidir si está en
   uso. Filtrar las existencias de un artículo por ubicación ya lo hace `findByArticle` con su filtro.
@@ -824,7 +866,9 @@ devuelve `{ writer, reader }` sobre el mismo guardado: `save` y `remove` se comp
 puerto de lectura. El lector de reservas recibe `seedReservations` con el mismo sentido que las
 existencias —la suite arma su propio sembrado, con reservas de varios estados y de dos pares—, y el
 escritor de reservas recibe otro `createHarness` que devuelve `{ writer, reader }` sobre el mismo
-guardado: el estado que escribe `updateStatus` se comprueba leyendo por el puerto de lectura.
+guardado: el estado que escribe `updateStatus` se comprueba leyendo por el puerto de lectura. El
+lector del orden de ingreso de los lotes recibe `seedEntries` con el mismo sentido —una lista de
+identidades en el orden en que entraron, que puede repetir una identidad para darle dos ingresos—.
 
 ```ts
 import { warehouseWriterContract } from '@pazos-dev/inventory-core/contracts';

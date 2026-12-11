@@ -221,3 +221,42 @@ export interface StockMinimumWriter {
   save(minimum: StockMinimum): Promise<void>;
   remove(key: StockMinimumKey): Promise<void>;
 }
+
+/**
+ * Identidad de un lote dentro de un almacen: la clave con la que se pregunta su orden de ingreso.
+ *
+ * El lote es parte de la identidad —es lo que se ordena— y la ubicacion no: el ingreso es del lote
+ * al almacen, y en que estante quedo es otra pregunta. `lotId: null` es la existencia sin lote, una
+ * identidad valida: tambien tiene su primer ingreso.
+ */
+export interface LotArrivalKey {
+  readonly articleId: ArticleId;
+  readonly warehouseId: WarehouseId;
+  readonly lotId: LotId | null;
+}
+
+/**
+ * Orden de ingreso de los lotes en el almacen: lo que hace falta para repartir por FIFO.
+ *
+ * La unica nocion de orden que el inventario tiene es el historial, y no `occurredAt`: la fecha del
+ * negocio puede llegar desordenada, mientras que el orden en que los hechos se aceptaron es el que
+ * existio. `firstEntryOrder` responde el numero de secuencia del **primer ingreso** de cada
+ * identidad en ese almacen, asi el lote mas viejo es el de menor numero.
+ *
+ * La clave del mapa es `lotIdentity(articleId, warehouseId, lotId)`, hermana de las que correlacionan
+ * una existencia: la arma un ayudante del motor, no cada adaptador, asi no hay dos formas de nombrar
+ * el mismo lote. La identidad sin historial no aparece en la respuesta —no hay numero que responder— y
+ * quien ordena la deja despues de todas las que si aparecen, porque no puede probar que sea mas
+ * vieja, con el id del lote como desempate.
+ *
+ * Es una lectura por si sola y no se guarda en la existencia: el orden es una derivacion del
+ * historial y guardarlo seria estado redundante que cada rama de escritura tendria que mantener.
+ * FEFO no se pregunta aca: necesita el vencimiento del lote, que es del catalogo.
+ */
+export interface LotArrivalReader {
+  /**
+   * El primer ingreso de cada identidad, en una sola lectura y sin orden garantizado: sin claves la
+   * respuesta es un mapa vacio y las identidades que el historial no tiene no ocupan lugar.
+   */
+  firstEntryOrder(keys: readonly LotArrivalKey[]): Promise<ReadonlyMap<string, number>>;
+}

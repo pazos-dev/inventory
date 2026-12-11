@@ -51,7 +51,8 @@ function keyOf(input: AvailabilityKeyInput): StockKey {
   };
 }
 
-function pairOf(input: AvailabilityPairInput): StockPair {
+/** El par articulo + almacen, armado igual por las tres consultas y por el reparto por lote. */
+export function pairOf(input: AvailabilityPairInput): StockPair {
   return {
     articleId: new ArticleId(input.articleId),
     warehouseId: new WarehouseId(input.warehouseId),
