@@ -61,8 +61,10 @@ S5 — **Descontar por FIFO cuando se pide por almacen.** Palabras del humano: �
 descuenta por fifo». La consulta por par devuelve, ademas del total, **la asignacion por lote**: lo
 comprometido se imputa a los lotes mas viejos primero, y cada lote responde su disponible propio. El
 unico orden de ingreso que el inventario tiene es el historial (`recorded_seq` del primer ingreso de
-cada lote en ese almacen), asi que hace falta un puerto de lectura nuevo para preguntarlo. Queda
-fuera: FEFO, que necesita el vencimiento del lote y ese dato es del catalogo.
+cada lote en ese almacen), asi que hace falta un puerto de lectura nuevo para preguntarlo. **El codigo
+de lote no se reutiliza** (L21): una partida agotada no vuelve a entrar, asi que el primer ingreso
+historico *es* su antiguedad y no hay reentrada que distinguir. Queda fuera: FEFO, que necesita el
+vencimiento del lote y ese dato es del catalogo.
 
 S6 — **La existencia lleva version.** `stock` gana `version integer not null default 0`. `saveMany`
 compara y rechaza una escritura con la version vieja con un error con nombre propio, en vez de pisar
