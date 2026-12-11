@@ -40,7 +40,7 @@ function keyOf(lotId = anyLot, locationId = anyLocation) {
  * Doble del lector de existencias: responde por clave y por par, y anota cada lectura con lo que le
  * pidieron. Sin filas no hay respuesta, que es lo que el puerto promete.
  */
-function createStockReader(initial = []) {
+function createStockReader(initial = [], onRead = () => {}) {
   const stocks = [...initial];
   const calls = { findMany: 0, findByPairs: 0 };
   let keys = [];
@@ -51,6 +51,7 @@ function createStockReader(initial = []) {
       findMany: async (asked) => {
         calls.findMany += 1;
         keys = asked;
+        onRead();
         return stocks.filter((item) =>
           asked.some(
             (key) =>
@@ -64,6 +65,7 @@ function createStockReader(initial = []) {
       findByPairs: async (asked) => {
         calls.findByPairs += 1;
         pairs = asked;
+        onRead();
         return stocks.filter((item) =>
           asked.some(
             (pair) =>
@@ -225,8 +227,50 @@ test('a key without a stock row answers zero physical with the committed quantit
   assert.equal(available.available.value, 0);
 });
 
-test('availability asks only for the pair it was given, never the whole warehouse', async () => {
-  const { queries, stockReader, reservationReader } = availabilityOf(
+test('byPair captures the pair before the first read, so a caller cannot split the two reads', async () => {
+  // El pedido cambia mientras la lectura de existencias esta en vuelo: las dos lecturas tienen que
+  // hablar del par que se pidio. Si el motor reconstruyera el par despues del `await`, pediria las
+  // reservas de otro par y no veria ninguna.
+  const input = pairOf();
+  const stockReader = createStockReader([stock('LOT-1', 10, 'LOC-1')], () => {
+    input.articleId = otherArticle;
+    input.warehouseId = second;
+  });
+  const reservationReader = createReservationReader([
+    reservationOf('RSV-1', 3, { lotId: 'LOT-1', locationId: 'LOC-1' }),
+  ]);
+
+  const available = await new AvailabilityQueries(
+    stockReader.reader,
+    reservationReader.reader,
+  ).byPair(input);
+
+  assert.equal(available.physical.value, 10);
+  assert.equal(available.reserved.value, 3);
+  assert.equal(available.available.value, 7);
+});
+
+test('exact captures the pair before the first read, so a caller cannot split the two reads', async () => {
+  const input = keyOf('LOT-1', 'LOC-1');
+  const stockReader = createStockReader([stock('LOT-1', 10, 'LOC-1')], () => {
+    input.articleId = otherArticle;
+    input.warehouseId = second;
+  });
+  const reservationReader = createReservationReader([
+    reservationOf('RSV-1', 3, { lotId: 'LOT-1', locationId: 'LOC-1' }),
+  ]);
+
+  const available = await new AvailabilityQueries(
+    stockReader.reader,
+    reservationReader.reader,
+  ).exact(input);
+
+  assert.equal(available.physical.value, 10);
+  assert.equal(available.reserved.value, 3);
+  assert.equal(available.available.value, 7);
+});
+
+test('availability asks only for the pair it was given, never the whole warehouse', async () => {  const { queries, stockReader, reservationReader } = availabilityOf(
     [
       stock(anyLot, 5, null, first),
       stock(anyLot, 9, null, second),
