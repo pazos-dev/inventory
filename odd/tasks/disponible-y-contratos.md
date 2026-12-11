@@ -246,3 +246,58 @@ reescrito: ahora dice que la defiende la version y que sigue sin defenderse lo q
 Estado de la feature: S1-S6 entregadas en la rama `feat/disponible-y-contratos` sobre `master`, en
 cortes por tarea. Queda **una decision del humano**, no trabajo: la forma de entrega (una PR por tarea
 o la rama entera), porque la rama ya suma mas de 4.000 lineas de autoria en seis commits.
+
+L17 — La revision nativa del corte T4+T5 no aprobo: **escalo** con `cause: unknown_causality` sobre
+`R2-002` (lente de legibilidad) y el proveedor cerro con `native_stop_required`. El texto del hallazgo
+no viajo esta vez, pero el id coincide con el de la revision anterior, que era la confusion de nombres:
+en un test, `anyLot`/`anyLocation` significaban «cualquiera» en una reserva y a la vez «la existencia
+que no tiene lote», que es una identidad concreta y lo contrario de un comodin.
+
+Decision del humano ante el escalamiento: corregir y volver a revisar. La correccion separa los dos
+nombres en los dos archivos de test (`anyLot`/`anyLocation` quedan para la reserva, `noLot`/`noLocation`
+para la existencia), con el comentario que explica por que no son lo mismo. Ninguna asercion cambio:
+los 18 casos de los dos archivos siguen verdes. El comportamiento del motor no se toco.
+
+L18 — La segunda revision escalo, pero el refuter **corroboró** un hallazgo severo y el store del
+proveedor (`.git/gentle-ai/review-transactions/v2/<lineage>/review-state.json`) guarda los textos que
+la fachada no expone: los lei de ahi en vez de adivinar. Dos criticos, y los dos eran reales:
+
+- **`R1-001`** (riesgo, `pg-stock-repository.ts:201`): `saveMany` deduplicaba el lote por identidad
+  quedandose con la ultima. Sin version eso era inofensivo; con version rompe el invariante por los dos
+  lados: dos escrituras de la misma identidad en la **misma** version se colapsaban en una y el
+  conflicto se perdia en silencio, y un lote correcto con la misma identidad en versiones consecutivas
+  se rechazaba porque solo sobrevivia la ultima. Arreglado conservando la promesa vieja: el lote se
+  agrupa por identidad guardando el orden y se escribe **una sentencia por posicion de ocurrencia**, asi
+  Postgres nunca ve la misma fila dos veces en un statement y las versiones se comparan ronda por ronda.
+- **`R3-001`** (confiabilidad, `stock.ts:96`): la reconstruccion no es una **epoca**. Un escritor que leyo
+  la version `N` antes de reconstruir lleva `N + 1`; la reconstruccion recalcula `N`, la condicion
+  `stock.version = excluded.version - 1` lo acepta y pisa la cantidad reconstruida. Mi L15 decia que eso
+  quedaba cerrado y era falso: la ventana exclusiva frena escritores concurrentes, no a un lector que
+  leyo antes y escribe despues. No se toca el comportamiento —S6 congelo «escriben la version que
+  calcularon» y la reconstruccion no lee versiones guardadas—: se corrige la **afirmacion** en los dos
+  README y en el JSDoc del puerto, y queda nombrado que una epoca es la forma de cerrarlo.
+- **`R2-001`**: el parrafo del FIFO describia el comportamiento anterior a mi tope por libre del lote.
+- **`R2-003`**: el conteo de casos de contrato de postgres. El worker lo verifico y el 113 de antes era
+  correcto; con los tres casos nuevos queda en 116, y el 118 que pedia la sugerencia no se sostiene.
+
+Verificado: `pnpm check` verde con core **442** y postgres **201** contra base real, RED observado en los
+tres casos nuevos contra el doble y contra la base, y un diferencial de las suites que el pedido no
+nombraba con los mismos conteos antes y despues.
+
+L19 — Cierre de `R3-001`: la reconstruccion **ahora si es una epoca**, y el corte es del adaptador, no
+del core. `replaceAll` lee las versiones guardadas de la empresa dentro de la misma transaccion y la
+misma ventana exclusiva que ya toma, y escribe por fila `max(calculada, guardada + 1)`; la identidad que
+no tiene fila guardada escribe la calculada. `saveMany` no cambia: su regla «acepta `V` si lo previo
+—la fila o la ausencia, que vale `0`— es `V − 1`» rechaza justamente el `guardada + 1` que lleva un
+lector vivo, porque la fila reconstruida quedo en `>= guardada + 1` y nunca en `guardada`.
+
+El core queda intacto: `rebuild.ts` sigue contando el historial y su caso de la deriva sigue viendo
+`findMany: 0`, porque la lectura pasa adentro de `replaceAll`. Cuatro casos nuevos en la suite de
+contrato del repositorio, que corren contra el doble en memoria **y** contra la base; dos de ellos
+fallan con `2 !== 6` contra el codigo anterior, que es exactamente el agujero: la reconstruccion
+reseteaba el contador y el escritor viejo pasaba. Verificado: `pnpm check` verde con core **446** y
+postgres **205**. La documentacion de los dos paquetes dejo de decir que el agujero esta abierto.
+
+Lo que queda abierto de este arreglo, dicho sin maquillar: una reconstruccion paga una lectura extra de
+las existencias de la empresa (las mismas que borra enseguida) y una segunda reconstruccion sobre un
+historial sin cambios sube la version uno por corrida; las cantidades no cambian.

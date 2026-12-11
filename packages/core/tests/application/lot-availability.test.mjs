@@ -16,7 +16,9 @@ import {
 const article = 'ART-1';
 const first = 'WH-1';
 
+// En una reserva, la ausencia de lote es «cualquiera»; en una existencia es la que no tiene lote.
 const anyLot = null;
+const noLot = null;
 
 function stock(lotId, quantity, locationId = null) {
   return new Stock({ articleId: article, warehouseId: first, lotId, locationId, quantity });
@@ -271,9 +273,9 @@ test('a lot the history does not have sorts after every lot that has one', async
 
 test('stock without a lot is its own entry and takes its place in the arrival order', async () => {
   const { queries } = lotAvailabilityOf(
-    [stock('LOT-OLD', 2), stock(anyLot, 4), stock('LOT-NEW', 6)],
+    [stock('LOT-OLD', 2), stock(noLot, 4), stock('LOT-NEW', 6)],
     [reservationOf('RSV-ANY', 8)],
-    new Map([arrivalOf('LOT-OLD', 1), arrivalOf(anyLot, 2), arrivalOf('LOT-NEW', 3)]),
+    new Map([arrivalOf('LOT-OLD', 1), arrivalOf(noLot, 2), arrivalOf('LOT-NEW', 3)]),
   );
 
   const levels = await queries.byPair(pairOf());
@@ -287,14 +289,14 @@ test('stock without a lot is its own entry and takes its place in the arrival or
 });
 
 test('the entries add up to the pair numbers AvailabilityQueries reports', async () => {
-  const stocks = [stock('LOT-OLD', 5, 'LOC-1'), stock(anyLot, 3), stock('LOT-NEW', 4, 'LOC-2')];
+  const stocks = [stock('LOT-OLD', 5, 'LOC-1'), stock(noLot, 3), stock('LOT-NEW', 4, 'LOC-2')];
   const reservations = [
     reservationOf('RSV-LOTED', 2, { lotId: 'LOT-NEW', locationId: 'LOC-2' }),
     reservationOf('RSV-ANY', 4, { locationId: 'LOC-1' }),
   ];
   const entries = new Map([
     arrivalOf('LOT-OLD', 1),
-    arrivalOf(anyLot, 2),
+    arrivalOf(noLot, 2),
     arrivalOf('LOT-NEW', 3),
   ]);
   const stockReader = createStockReader(stocks);

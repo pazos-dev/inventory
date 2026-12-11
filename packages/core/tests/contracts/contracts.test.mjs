@@ -23,6 +23,7 @@ import {
   CompanyId,
   lotIdentity,
   Movement,
+  Stock,
   StockVersionConflictError,
   Warehouse,
 } from '../../dist/index.js';
@@ -166,31 +167,67 @@ function createStockRepository(initial = []) {
     }
   };
 
+  /** Las apariciones de cada identidad, en el orden del lote, una ronda por posicion. */
+  const roundsOf = (batch) => {
+    const occurrences = new Map();
+
+    for (const stock of batch) {
+      const identity = key(stock);
+      const seen = occurrences.get(identity);
+
+      if (seen === undefined) {
+        occurrences.set(identity, [stock]);
+        continue;
+      }
+
+      seen.push(stock);
+    }
+
+    const rounds = [];
+
+    for (const seen of occurrences.values()) {
+      seen.forEach((stock, index) => {
+        rounds[index] ??= [];
+        rounds[index].push(stock);
+      });
+    }
+
+    return rounds;
+  };
+
   /**
    * El invariante del puerto: la version que trae cada existencia continua la guardada, y la
    * ausencia cuenta como cero, asi que la primera escritura lleva uno. Un lote con una escritura
    * vieja no escribe ninguna de sus existencias.
+   *
+   * Un lote puede repetir una identidad y se escribe en orden, asi que el doble arma las mismas
+   * rondas que el adaptador —la primera aparicion de cada identidad, despues la segunda— y escribe
+   * sobre una copia: el rechazo de cualquier ronda no deja la anterior aplicada.
    */
   const saveMany = async (batch) => {
-    const distinct = new Map(batch.map((stock) => [key(stock), stock]));
+    const staged = new Map(stocks);
 
-    for (const stock of distinct.values()) {
-      const stored = stocks.get(key(stock));
+    for (const round of roundsOf(batch)) {
+      for (const stock of round) {
+        const stored = staged.get(key(stock));
 
-      if (stored === undefined) {
-        if (stock.version !== 1) {
-          throw StockVersionConflictError.withoutRow(keyOfStock(stock), stock.version);
+        if (stored === undefined) {
+          if (stock.version !== 1) {
+            throw StockVersionConflictError.withoutRow(keyOfStock(stock), stock.version);
+          }
+        } else if (stored.version !== stock.version - 1) {
+          throw StockVersionConflictError.stale(keyOfStock(stock), stock.version, stored.version);
         }
 
-        continue;
-      }
-
-      if (stored.version !== stock.version - 1) {
-        throw StockVersionConflictError.stale(keyOfStock(stock), stock.version, stored.version);
+        staged.set(key(stock), stock);
       }
     }
 
-    await write([...distinct.values()]);
+    stocks.clear();
+
+    for (const [identity, stock] of staged) {
+      stocks.set(identity, stock);
+    }
   };
 
   /** Las existencias del articulo que el filtro deja pasar, en el orden del contrato. */
@@ -205,6 +242,17 @@ function createStockRepository(initial = []) {
             stock.locationId?.value === filter.locationId.value),
       )
       .sort(compareStockOrder);
+
+  /** La existencia con otra version: la que va a tener la fila una vez reescrita. */
+  const atVersion = (stock, version) =>
+    new Stock({
+      articleId: stock.articleId.value,
+      warehouseId: stock.warehouseId.value,
+      lotId: stock.lotId?.value ?? null,
+      locationId: stock.locationId?.value ?? null,
+      quantity: stock.quantity.value,
+      version,
+    });
 
   return {
     findMany: async (keys) =>
@@ -259,9 +307,26 @@ function createStockRepository(initial = []) {
     // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
     lockByPairs: async () => {},
     saveMany,
+    /**
+     * La reescritura es una epoca, como la del adaptador: cada fila guardada deja la version del lote
+     * o la siguiente a la guardada, la que este mas adelante, asi un lector que leyo antes de
+     * reconstruir no puede continuarla. Lo que no estaba guardado lleva la version calculada.
+     */
     replaceAll: async (batch) => {
+      const replaced = new Map();
+
+      for (const stock of batch) {
+        const stored = stocks.get(key(stock));
+        const version =
+          stored === undefined ? stock.version : Math.max(stock.version, stored.version + 1);
+        replaced.set(key(stock), version === stock.version ? stock : atVersion(stock, version));
+      }
+
       stocks.clear();
-      await write(batch);
+
+      for (const [identity, stock] of replaced) {
+        stocks.set(identity, stock);
+      }
     },
     seedStocks: write,
   };

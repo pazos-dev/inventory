@@ -8,8 +8,14 @@ const otherArticle = 'ART-2';
 const first = 'WH-1';
 const second = 'WH-2';
 
+// En una reserva, la ausencia de lote o de ubicacion significa «cualquiera»: compromete el par.
 const anyLot = null;
 const anyLocation = null;
+
+// En una existencia son una identidad concreta —la que no tiene lote, la que no esta ubicada—, y no un
+// comodin: por eso no comparten nombre con las de arriba.
+const noLot = null;
+const noLocation = null;
 
 function stock(lotId, quantity, locationId = null, warehouseId = first, articleId = article) {
   return new Stock({ articleId, warehouseId, lotId, locationId, quantity });
@@ -32,7 +38,7 @@ function pairOf(warehouseId = first) {
   return { articleId: article, warehouseId };
 }
 
-function keyOf(lotId = anyLot, locationId = anyLocation) {
+function keyOf(lotId = noLot, locationId = noLocation) {
   return { ...pairOf(), lotId, locationId };
 }
 
@@ -161,7 +167,7 @@ test('exact availability never reports a negative available quantity', async () 
 
 test('pair availability subtracts every reservation of the pair across lots and locations', async () => {
   const { queries } = availabilityOf(
-    [stock(anyLot, 5), stock('LOT-1', 7, 'LOC-1'), stock('LOT-2', 11, 'LOC-2')],
+    [stock(noLot, 5), stock('LOT-1', 7, 'LOC-1'), stock('LOT-2', 11, 'LOC-2')],
     [
       reservationOf('RSV-LOTED', 3, { lotId: 'LOT-1', locationId: 'LOC-1' }),
       reservationOf('RSV-ANY-LOT', 4, { lotId: anyLot, locationId: 'LOC-2' }),
@@ -272,8 +278,8 @@ test('exact captures the pair before the first read, so a caller cannot split th
 
 test('availability asks only for the pair it was given, never the whole warehouse', async () => {  const { queries, stockReader, reservationReader } = availabilityOf(
     [
-      stock(anyLot, 5, null, first),
-      stock(anyLot, 9, null, second),
+      stock(noLot, 5, noLocation, first),
+      stock(noLot, 9, noLocation, second),
       stock(null, 7, null, first, otherArticle),
     ],
     [],

@@ -108,16 +108,17 @@ test('saveMany writes one row when the batch repeats an identity', async () => {
   await seedParents();
   const repository = new PgStockRepository(session);
 
-  // Un solo `insert ... on conflict` no puede tocar la misma fila dos veces: el lote se escribe una
-  // vez y la cantidad que queda es la ultima, que es lo mismo que dejaria escribirlas en orden.
-  await repository.saveMany([stock(null, 5), stock('LOT-1', 7), stock(null, 9)]);
+  // Un solo `insert ... on conflict` no puede tocar la misma fila dos veces, asi que el lote se
+  // escribe por rondas: la ausencia cuenta como cero, la primera aparicion lleva uno, la segunda dos
+  // y la fila queda una sola con la ultima cantidad y la ultima version.
+  await repository.saveMany([stock(null, 5), stock('LOT-1', 7), stock(null, 9, 2)]);
 
   const found = await repository.findByArticle(article, { limit: 10, offset: 0 });
-  const byLot = found.map((each) => [each.lotId?.value ?? null, each.quantity.value]);
+  const byLot = found.map((each) => [each.lotId?.value ?? null, each.quantity.value, each.version]);
 
   assert.deepEqual(byLot.sort(), [
-    [null, 9],
-    ['LOT-1', 7],
+    [null, 9, 2],
+    ['LOT-1', 7, 1],
   ]);
 });
 
