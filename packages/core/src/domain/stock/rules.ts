@@ -22,6 +22,24 @@ export class StockRules {
   }
 
   /**
+   * Version de la existencia: cuantas escrituras lleva contadas.
+   *
+   * Ausente es `0`, la version de la identidad que todavia no tiene fila, porque la ausencia cuenta
+   * como cero. El numero que no puede ser una cuenta falla al construir en vez de esconderse.
+   */
+  static version(value: number | null | undefined): number {
+    if (value === null || value === undefined) {
+      return 0;
+    }
+
+    if (!NumberRules.isNonNegativeInteger(value)) {
+      throw StockError.invalidVersion();
+    }
+
+    return value;
+  }
+
+  /**
    * Minimo declarado o ninguno: `0` y `null` son lo mismo, asi hay una sola forma de decir que el
    * par no avisa. Un numero que no puede ser una cantidad falla en vez de quedar como un minimo
    * que nunca se alcanza.

@@ -58,6 +58,7 @@ test('stock reader refuses a cursor that does not exist instead of ending the re
       lotId: null,
       locationId: null,
       quantity: 5,
+      version: 1,
     }),
   ]);
 

@@ -1,6 +1,7 @@
 import { deepEqual, equal, ok } from 'node:assert/strict';
 import test from 'node:test';
 
+import { StockVersionConflictError } from '../application/stock/index.js';
 import type { StockKey, StockRepository } from '../application/stock/index.js';
 import type { PageQuery } from '../application/shared/index.js';
 import { LocationId } from '../domain/location/index.js';
@@ -41,6 +42,7 @@ function stock(
   lotId: LotId | null,
   quantity: number,
   locationId: LocationId | null = null,
+  version = 1,
 ): Stock {
   return new Stock({
     articleId: articleId.value,
@@ -48,6 +50,19 @@ function stock(
     lotId: lotId?.value ?? null,
     locationId: locationId?.value ?? null,
     quantity,
+    version,
+  });
+}
+
+/** La misma existencia en otra version: la que trae la escritura o la que quedo guardada. */
+function atVersion(item: Stock, version: number): Stock {
+  return new Stock({
+    articleId: item.articleId.value,
+    warehouseId: item.warehouseId.value,
+    lotId: item.lotId?.value ?? null,
+    locationId: item.locationId?.value ?? null,
+    quantity: item.quantity.value,
+    version,
   });
 }
 
@@ -58,6 +73,17 @@ function key(
   locationId: LocationId | null = null,
 ): StockKey {
   return { articleId, warehouseId, lotId, locationId };
+}
+
+/** La promesa rechazada, o `null`: la suite mira el error con sus campos, no solo el mensaje. */
+async function failureOf(work: Promise<unknown>): Promise<unknown> {
+  try {
+    await work;
+  } catch (error) {
+    return error;
+  }
+
+  return null;
 }
 
 function describeLocatedStocks(stocks: readonly Stock[]): readonly string[] {
@@ -336,7 +362,7 @@ export function stockRepositoryContract({
     );
   });
 
-  test('stock repository returns a saved stock with the identity and quantity it was saved with', async () => {
+  test('stock repository returns a saved stock with the identity, quantity and version it was saved with', async () => {
     const repository = await createRepository();
     const saved = stock(article, first, lot, 11);
 
@@ -348,5 +374,134 @@ export function stockRepositoryContract({
     equal(found[0].warehouseId.value, first.value);
     equal(found[0].lotId?.value, lot.value);
     equal(found[0].quantity.value, saved.quantity.value);
+    equal(found[0].version, 1);
+  });
+
+  test('stock repository saves a stock whose stored version is exactly one less', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 2)]);
+
+    await repository.saveMany([atVersion(stock(article, first, lot, 15), 3)]);
+    const found = await repository.findMany([key(article, first, lot)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 15);
+    equal(found[0]?.version, 3);
+  });
+
+  test('stock repository rejects a stale write with the version error and leaves the stored row untouched', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 2)]);
+
+    // La escritura lleva la version que la fila ya tiene: si pasara, el saldo pisaria en silencio.
+    const thrown = await failureOf(
+      repository.saveMany([atVersion(stock(article, first, lot, 15), 2)]),
+    );
+
+    ok(thrown instanceof StockVersionConflictError);
+    equal(thrown.name, 'StockVersionConflictError');
+    equal(thrown.version, 2);
+    equal(thrown.storedVersion, 2);
+    equal(thrown.key.articleId.value, article.value);
+    equal(thrown.key.warehouseId.value, first.value);
+    equal(thrown.key.lotId?.value, lot.value);
+    equal(thrown.key.locationId, null);
+
+    const found = await repository.findMany([key(article, first, lot)]);
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 11);
+    equal(found[0]?.version, 2);
+  });
+
+  test('stock repository rejects the whole batch when only one of its stocks is stale', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([
+      atVersion(stock(article, first, lot, 11), 2),
+      atVersion(stock(article, first, otherLot, 13), 2),
+    ]);
+
+    // La primera continuaria su fila (2 -> 3) y la segunda no (lleva 4 sobre una fila en 2). Ninguna
+    // de las dos se escribe: media escritura dejaria el lote aplicado a medias.
+    const thrown = await failureOf(
+      repository.saveMany([
+        atVersion(stock(article, first, lot, 21), 3),
+        atVersion(stock(article, first, otherLot, 23), 4),
+      ]),
+    );
+
+    ok(thrown instanceof StockVersionConflictError);
+    // La que choca es la segunda: la primera continuaba su fila y aun asi no se escribe.
+    equal(thrown.key.lotId?.value, otherLot.value);
+    equal(thrown.version, 4);
+    equal(thrown.storedVersion, 2);
+
+    const found = await repository.findMany([
+      key(article, first, lot),
+      key(article, first, otherLot),
+    ]);
+    equal(
+      found
+        .map((saved) => `${saved.lotId?.value}|${saved.quantity.value}|${saved.version}`)
+        .sort()
+        .join('|'),
+      [`${lot.value}|11|2`, `${otherLot.value}|13|2`].sort().join('|'),
+    );
+  });
+
+  test('stock repository rejects a first write that does not carry version one', async () => {
+    const repository = await createRepository();
+
+    // La ausencia cuenta como la version cero, asi que la primera escritura lleva uno y no otro numero.
+    const thrown = await failureOf(
+      repository.saveMany([atVersion(stock(article, first, lot, 11), 3)]),
+    );
+
+    ok(thrown instanceof StockVersionConflictError);
+    equal(thrown.storedVersion, null);
+    equal(thrown.version, 3);
+
+    const found = await repository.findMany([key(article, first, lot)]);
+    equal(found.length, 0);
+  });
+
+  test('stock repository conflicts when a stock that already exists is written again from version zero', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 0)]);
+
+    // La fila esta en cero y la escritura tambien: el previo tendria que ser -1, asi que no pisa.
+    const thrown = await failureOf(
+      repository.saveMany([atVersion(stock(article, first, lot, 15), 0)]),
+    );
+
+    ok(thrown instanceof StockVersionConflictError);
+    equal(thrown.storedVersion, 0);
+
+    const found = await repository.findMany([key(article, first, lot)]);
+    equal(found[0]?.quantity.value, 11);
+    equal(found[0]?.version, 0);
+  });
+
+  test('stock repository replaces the stored stocks with the versions it is given, without comparing', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 2)]);
+
+    // La reconstruccion decide la version que calculo: ni compara ni exige continuidad.
+    await repository.replaceAll([
+      atVersion(stock(article, first, lot, 17), 7),
+      atVersion(stock(article, second, null, 19), 0),
+    ]);
+    const found = await repository.findMany([
+      key(article, first, lot),
+      key(article, second, null),
+    ]);
+
+    equal(found.length, 2);
+    equal(
+      found
+        .map((saved) => `${saved.warehouseId.value}|${saved.quantity.value}|${saved.version}`)
+        .sort()
+        .join('|'),
+      [`${first.value}|17|7`, `${second.value}|19|0`].sort().join('|'),
+    );
   });
 }

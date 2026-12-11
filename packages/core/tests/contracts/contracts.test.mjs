@@ -19,7 +19,13 @@ import {
   warehouseReaderContract,
   warehouseWriterContract,
 } from '../../dist/contracts/index.js';
-import { CompanyId, lotIdentity, Movement, Warehouse } from '../../dist/index.js';
+import {
+  CompanyId,
+  lotIdentity,
+  Movement,
+  StockVersionConflictError,
+  Warehouse,
+} from '../../dist/index.js';
 
 // Dobles en memoria: existen solo para ejecutar las suites de contrato una vez. Un adaptador real
 // corre las mismas suites contra su motor.
@@ -146,11 +152,45 @@ function createStockRepository(initial = []) {
       stock.lotId?.value ?? null,
       stock.locationId?.value ?? null,
     );
+  // La clave del puerto a partir de la existencia: es la que lleva el error de version.
+  const keyOfStock = (stock) => ({
+    articleId: stock.articleId,
+    warehouseId: stock.warehouseId,
+    lotId: stock.lotId,
+    locationId: stock.locationId,
+  });
   const stocks = new Map(initial.map((stock) => [key(stock), stock]));
   const write = async (batch) => {
     for (const stock of batch) {
       stocks.set(key(stock), stock);
     }
+  };
+
+  /**
+   * El invariante del puerto: la version que trae cada existencia continua la guardada, y la
+   * ausencia cuenta como cero, asi que la primera escritura lleva uno. Un lote con una escritura
+   * vieja no escribe ninguna de sus existencias.
+   */
+  const saveMany = async (batch) => {
+    const distinct = new Map(batch.map((stock) => [key(stock), stock]));
+
+    for (const stock of distinct.values()) {
+      const stored = stocks.get(key(stock));
+
+      if (stored === undefined) {
+        if (stock.version !== 1) {
+          throw StockVersionConflictError.withoutRow(keyOfStock(stock), stock.version);
+        }
+
+        continue;
+      }
+
+      if (stored.version !== stock.version - 1) {
+        throw StockVersionConflictError.stale(keyOfStock(stock), stock.version, stored.version);
+      }
+    }
+
+    await write([...distinct.values()]);
   };
 
   /** Las existencias del articulo que el filtro deja pasar, en el orden del contrato. */
@@ -218,7 +258,7 @@ function createStockRepository(initial = []) {
       [...stocks.values()].some((stock) => stock.warehouseId.value === warehouseId.value),
     // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
     lockByPairs: async () => {},
-    saveMany: write,
+    saveMany,
     replaceAll: async (batch) => {
       stocks.clear();
       await write(batch);

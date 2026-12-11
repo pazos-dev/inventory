@@ -22,6 +22,8 @@ function stock(quantity) {
     lotId: null,
     locationId: null,
     quantity,
+    // La primera escritura de una identidad lleva la version uno.
+    version: 1,
   });
 }
 

@@ -107,6 +107,8 @@ export class StockRebuild {
 
       const stocks = [...rebuilt.values()];
 
+      // La version de cada existencia la conto el recorrido, asi que se escribe tal cual: `replaceAll`
+      // no la compara porque aca el valor lo decide la reconstruccion.
       // Reconstruir es reemplazar: lo que el historial no produce no existe, historial vacio incluido.
       await deps.stocks.replaceAll(stocks);
 

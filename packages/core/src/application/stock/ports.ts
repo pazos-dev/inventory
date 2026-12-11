@@ -167,6 +167,20 @@ export interface StockReader {
  * solo consulta recibe el lector y no puede escribir.
  */
 export interface StockRepository extends StockReader {
+  /**
+   * Escribe existencias, y cada escritura tiene que continuar la que esta guardada.
+   *
+   * La version que trae la existencia es la que la fila va a tener: `saveMany` acepta una existencia
+   * con version `V` solo si el valor previo de su clave —la fila guardada, o la ausencia, que cuenta
+   * como `0`— es exactamente `V - 1`. Cualquier otra cosa es una escritura vieja y rechaza **el lote
+   * entero**, nunca una parte, con `StockVersionConflictError`, que lleva la clave y las dos
+   * versiones: escribir la mitad dejaria un movimiento aplicado a medias y un saldo que no dice que
+   * lo esta.
+   *
+   * La comparacion y la escritura son un solo paso del adaptador. `lockByPairs` cierra la ventana del
+   * par; la version cierra la de la identidad que ese bloqueo no cubre —un escritor que no lo pide, o
+   * una existencia en la mano de quien leyo antes de una reconstruccion, que recalculo las suyas—.
+   */
   saveMany(stocks: readonly Stock[]): Promise<void>;
 
   /**
@@ -184,8 +198,10 @@ export interface StockRepository extends StockReader {
   /**
    * La existencia guardada queda exactamente como este lote: lo que no esta, no existe.
    *
-   * `saveMany` escribe lo que recibe y deja el resto como estaba; `replaceAll` es la unica forma de
-   * hacer que el guardado y el historial digan lo mismo, asi que la reconstruccion la necesita.
+   * `saveMany` escribe lo que recibe y deja el resto como estaba, comparando la version de cada
+   * existencia; `replaceAll` es la unica forma de hacer que el guardado y el historial digan lo
+   * mismo, asi que la reconstruccion la necesita. No compara: escribe exactamente la version que
+   * cada existencia trae, porque ese valor lo decide la reconstruccion.
    */
   replaceAll(stocks: readonly Stock[]): Promise<void>;
 }

@@ -10,6 +10,7 @@ import {
   LotIdError,
   Quantity,
   Stock,
+  StockError,
   WarehouseError,
   WarehouseId,
 } from '../../dist/index.js';
@@ -236,4 +237,39 @@ test('a zero stock is born with the location it is given', () => {
     ),
     true,
   );
+});
+
+test('a stock starts at version zero, and so does a zero stock', () => {
+  const built = new Stock(dto);
+  const zero = Stock.zero(new ArticleId('ART-1'), new WarehouseId('WH-1'), null, null);
+
+  assert.equal(built.version, 0);
+  assert.equal(zero.version, 0);
+});
+
+test('increasing and decreasing carry the version the row will have, not the one it has', () => {
+  const stored = new Stock({ ...dto, version: 3 });
+
+  const increased = stored.increase(new Quantity(5));
+  const decreased = stored.decrease(new Quantity(4));
+
+  // La existencia leida conserva su version: escribir es lo que mueve el contador, no leer.
+  assert.equal(stored.version, 3);
+  assert.equal(increased.version, 4);
+  assert.equal(decreased.version, 4);
+  assert.ok(Object.isFrozen(increased));
+  assert.ok(Object.isFrozen(decreased));
+});
+
+test('a stock rejects a version that cannot be a counter', () => {
+  for (const version of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '3']) {
+    assert.throws(
+      () => new Stock({ ...dto, version }),
+      (error) => error instanceof StockError && error.name === 'InvalidStockVersionError',
+    );
+  }
+
+  // Ausente es cero, que es la version de la identidad que todavia no tiene fila.
+  assert.equal(new Stock({ ...dto, version: null }).version, 0);
+  assert.equal(new Stock({ ...dto, version: undefined }).version, 0);
 });
