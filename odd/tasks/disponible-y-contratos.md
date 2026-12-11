@@ -330,3 +330,12 @@ metadatos, el chequeo como `not valid` mas `validate` tarda **69 ms**, y las 200
 version `0`. Contra el motor: la fila migrada se lee con cantidad 10 y version 0, la primera escritura
 la deja en 20 y version 1, y la escritura que salio de la lectura vieja se rechaza con
 `StockVersionConflictError`. La receta quedo en §Migrar una base existente del README de postgres.
+
+L21 — Decision del humano sobre la reentrada de lotes, textual: «No se reutilizan los códigos de lote».
+Con eso el caso no existe: una partida agotada no vuelve a entrar, asi que el `min(recorded_seq)` del
+primer ingreso historico **es** la antiguedad del lote y no hace falta distinguir una reentrada de un
+ingreso original. S5 lo dice ahora en vez de dejarlo implicito. No hay codigo que cambiar y no hay
+costo nuevo: la regla del catalogo —un codigo de lote pertenece a una partida y no se recicla— es lo
+que sostiene el criterio, y por eso queda escrita. Si algun dia el catalogo empieza a reciclar codigos,
+esto vuelve a ser una decision abierta y la opcion correcta seria la edad desde el ultimo agotamiento,
+que pide caminar el historial del lote.

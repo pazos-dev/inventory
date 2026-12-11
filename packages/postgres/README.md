@@ -449,7 +449,9 @@ El lote se compara con **igualdad**, y el caso sin lote va en una segunda consul
 estilo: `is not distinct from` no sirve como prefijo del índice, y con el cruce contra `unnest` el
 planificador degrada el agregado a recorrer el historial entero. Medido con **1.000.000 de movimientos**
 y 500 lotes repartidos en el historial (`scripts/bench.mjs`): **305 s** con el cruce contra **22,5 ms**
-de mediana con las dos consultas, 500 búsquedas de índice y ninguna fila ordenada. `occurred_at` no se
+de mediana con las dos consultas, 500 búsquedas de índice y ninguna fila ordenada. El código de lote no se reutiliza
+—una partida agotada no vuelve a entrar—, así que el primer ingreso histórico **es** la antigüedad del
+lote y no hay reentrada que distinguir. `occurred_at` no se
 usa para ordenar: la fecha del negocio puede llegar desordenada y lo que existió es el orden de
 registro.
 
