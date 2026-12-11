@@ -42,6 +42,19 @@ create index movement_company_recorded on movement (company_id, recorded_seq);
 -- `findByReference` filtra por referencia, que es opaca y de la empresa que la emitio.
 create index movement_reference on movement (company_id, reference);
 
+-- `PgLotArrivalReader.firstEntryOrder` pregunta el primer ingreso de una identidad: el
+-- `min(recorded_seq)` de un articulo en un almacen para un lote. Este indice lleva las igualdades de
+-- esa busqueda —empresa, articulo, almacen y lote— y deja `recorded_seq` al final, asi el primer
+-- ingreso de cada identidad es la primera entrada de su tramo y el agregado no necesita ordenar. El
+-- lote nulo, que es la existencia sin lote, es un valor mas del indice.
+create index movement_lot_arrival on movement (
+  company_id,
+  article_id,
+  destination_warehouse_id,
+  destination_lot_id,
+  recorded_seq
+);
+
 -- Lado referenciante de las claves foraneas: sin estos, un `delete from warehouse` o
 -- `from location` recorre el historial entero para saber si todavia puede.
 create index movement_origin_warehouse on movement (company_id, origin_warehouse_id);

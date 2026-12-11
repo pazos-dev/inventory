@@ -195,13 +195,15 @@ caso, dejan las tablas vacías con
 
 ### Los índices
 
-Quince índices explícitos, ninguno por si acaso: cada uno sirve a una consulta del adaptador o al
+Diecisiete índices explícitos, ninguno por si acaso: cada uno sirve a una consulta del adaptador o al
 chequeo de una clave foránea en un `delete`.
 
 | Índice | Lo que lo pide |
 | --- | --- |
 | `location_warehouse_id` `(company_id, warehouse_id, id)` | las dos lecturas del listado: filtra por empresa y almacén y ordena por id, y `LocationReader.listByWarehouseAfter` lo recorre como rango desde el cursor |
 | `movement_article` `(article_id, recorded_seq)` | `MovementReader.findByArticle`: filtra por artículo y pagina en orden de registro |
+| `movement_company_recorded` `(company_id, recorded_seq)` | el historial de una empresa en orden de registro, que es como lo recorren `MovementReader.list` y `listAfter` |
+| `movement_lot_arrival` `(company_id, article_id, destination_warehouse_id, destination_lot_id, recorded_seq)` | `LotArrivalReader.firstEntryOrder`: filtra por empresa, artículo, almacén y lote y deja el primer ingreso de cada identidad como la primera entrada de su tramo |
 | `movement_reference` `(reference)` | `MovementReader.findByReference` |
 | `movement_origin_warehouse` · `movement_destination_warehouse` · `movement_origin_location` · `movement_destination_location` | el chequeo de la clave foránea que dispara `WarehouseWriter.delete` / `LocationWriter.delete` |
 | `stock_article_keyset` `(company_id, article_id, warehouse_id, coalesce(lot_id, ''), coalesce(location_id, ''))` | `StockReader.findByArticleAfter`: filtra por artículo y pagina en orden de almacén, lote y ubicación con los nulos primero, desde el cursor |
@@ -337,7 +339,7 @@ resuelve los nombres, y sin `usage` en las secuencias no puede insertar. Si `pub
 
 El adaptador no se declara terminado por compilar: cada puerto se examina con la suite de contrato del
 motor, importada de `@pazos-dev/inventory-core/contracts`, contra una base real y con el esquema
-recién aplicado en cada caso. Son **14 suites y 107 pruebas**, más las 8 del lector del esquema y las 8
+recién aplicado en cada caso. Son **15 suites y 112 pruebas**, más las 8 del lector del esquema y las 8
 de la fachada:
 
 | Área | Suites | Archivo |
@@ -348,6 +350,7 @@ de la fachada:
 | Existencias | `stockReaderContract`, `stockRepositoryContract` | `tests/contracts/stock-reader.test.mjs`, `stock-repository.test.mjs` |
 | Mínimos | `stockMinimumReaderContract`, `stockMinimumWriterContract` | `tests/contracts/stock-minimum-reader.test.mjs`, `stock-minimum-writer.test.mjs` |
 | Reservas | `reservationReaderContract`, `reservationWriterContract` | `tests/contracts/reservation-reader.test.mjs`, `reservation-writer.test.mjs` |
+| Orden de ingreso de los lotes | `lotArrivalReaderContract` | `tests/contracts/lot-arrival-reader.test.mjs` |
 | Unidad de trabajo | `unitOfWorkContract` | `tests/contracts/unit-of-work.test.mjs` |
 
 `articleCatalogContract` queda **fuera**: el catálogo de artículos es de otro módulo. El adaptador
@@ -373,6 +376,7 @@ la excepción que no toca la base: comprueba el corte de `schema/` y el lector q
 | `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `findByArticle` pagina por `limit`/`offset` y `findByArticleAfter` por keyset, las dos en orden de almacén, lote y ubicación con los nulos primero —el mismo, para que den el mismo recorrido—, y en la de cursor un cursor que no existe falla con `UnknownStockCursorError` en vez de responder una página vacía; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; `saveMany` es upsert y `replaceAll` deja exactamente lo que recibió. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`, y las `expired` solo cuando la bandera `includeExpired` las pide —el índice del par activo sirve al camino por defecto, no a ese—; `updateStatus` responde si el id existe, no si cambió. |
+| `LotArrivalReader` | `movement` | `firstEntryOrder` responde el `min(recorded_seq)` del **primer ingreso** de cada identidad —artículo, almacén y lote, con la ubicación afuera—, cruzando `destination_lot_id` con `is not distinct from` para no perder el ingreso sin lote; una identidad sin historial no aparece en la respuesta, y el instante de la secuencia viaja como número y no como el texto del `bigint`. |
 | `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y `exclusive`, y deja el trabajo adentro; una anidada se une a la de afuera. |
 
 **`listAfter` es un rango, no un salto.** La consulta es
@@ -424,6 +428,16 @@ vacía**: se comprueba la identidad completa sólo cuando la página vuelve vac�
 el cursor es `null` y no hay nada que comprobar. La comprobación usa el mismo alcance que la página
 —empresa, artículo y filtros—, así que un cursor que el filtro deja afuera tampoco está en esa
 secuencia y falla igual.
+
+**El orden de ingreso de un lote es el `min(recorded_seq)` de un `group by`.** `firstEntryOrder` cruza
+las identidades pedidas —tres listas paralelas con `unnest`— contra `movement` por artículo, almacén de
+destino y lote de destino, y agrupa para quedarse con la secuencia menor de cada identidad. Un ingreso
+es un movimiento con almacén de destino, sea una entrada o el lado de llegada de un traslado: el
+inventario sabe que el lote llegó, no por qué. El lote se compara con `is not distinct from` porque
+`destination_lot_id` nulo es la existencia sin lote y `null = null` sería desconocido; el artículo y el
+almacén viajan además como predicado suelto —no sólo adentro del `on`—, que es el predicado guía con
+el que entra `movement_lot_arrival` y no cambia el resultado. `occurred_at` no se usa para ordenar: la
+fecha del negocio puede llegar desordenada y lo que existió es el orden de registro.
 
 ## Límites conocidos
 
