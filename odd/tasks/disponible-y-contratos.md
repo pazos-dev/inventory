@@ -357,3 +357,17 @@ Tambien quedo un dato honesto que no estaba: una corrida de `pnpm check` fallo e
 `a registration of another company does not wait for the rebuild window`, y no se reprodujo ni aislada
 ni en la suite completa despues (205/205 dos veces). Es una prueba de ventana por tiempo, y queda como
 sospecha de inestabilidad, no como defecto confirmado.
+
+L23 — Las dos observaciones de la revision del corte de las correcciones, y la primera es una
+**repeticion**: al partir la consulta del orden de ingreso en dos ramas deje el segundo `filter` despues
+del primer `await`, que es exactamente el defecto que la primera revision de T3 me marco («captura antes
+de la primera lectura») y que yo habia arreglado en `AvailabilityQueries`. Las dos ramas se arman ahora
+antes de la primera consulta y hay un caso que lo fija: una sesion de mentira cambia el pedido mientras
+la primera consulta esta en vuelo, y las dos ramas tienen que usar la misma foto —falla con el codigo
+anterior, pasa con el arreglo—. La segunda: el banco afirma que el sembrado dejo exactamente
+`min(lotes, movimientos)` lotes distintos, en vez de que eso viva como un chequeo manual en este
+documento.
+
+Dejo escrito lo que aprendi, porque es lo unico que evita la tercera: **cada vez que una consulta pasa
+de una a dos llamadas, la captura de los argumentos va antes de la primera**. El defecto no lo encontro
+un test mio; lo encontro la revision, dos veces.

@@ -102,15 +102,13 @@ export class PgLotArrivalReader implements LotArrivalReader {
       return new Map();
     }
 
+    // Las dos ramas se arman antes de la primera consulta: quien llama puede cambiar su pedido
+    // mientras una lectura esta en vuelo, y las dos ramas tienen que hablar de la misma foto.
+    const withLot = keys.filter((key) => key.lotId !== null);
+    const withoutLot = keys.filter((key) => key.lotId === null);
     const rows = [
-      ...(await this.#firstEntryOf(
-        keys.filter((key) => key.lotId !== null),
-        'withLot',
-      )),
-      ...(await this.#firstEntryOf(
-        keys.filter((key) => key.lotId === null),
-        'withoutLot',
-      )),
+      ...(await this.#firstEntryOf(withLot, 'withLot')),
+      ...(await this.#firstEntryOf(withoutLot, 'withoutLot')),
     ];
 
     return new Map(
