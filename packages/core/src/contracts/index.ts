@@ -2,6 +2,7 @@ export * from './article-catalog.contract.js';
 export * from './location-directory.contract.js';
 export * from './location-reader.contract.js';
 export * from './location-writer.contract.js';
+export * from './lot-arrival-reader.contract.js';
 export * from './movement-reader.contract.js';
 export * from './movement-writer.contract.js';
 export * from './reservation-reader.contract.js';

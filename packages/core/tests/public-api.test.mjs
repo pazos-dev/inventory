@@ -19,6 +19,7 @@ test('the package exposes exactly the intended public surface', () => {
     'LocationId',
     'LocationInUseError',
     'LocationQueries',
+    'LotAvailabilityQueries',
     'LotId',
     'LotIdError',
     'MOVEMENT_REASONS',
@@ -51,6 +52,7 @@ test('the package exposes exactly the intended public surface', () => {
     'WarehouseId',
     'WarehouseInUseError',
     'WarehouseQueries',
+    'lotIdentity',
     'pairIdentity',
     'stockIdentity',
   ]);

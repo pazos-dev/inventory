@@ -76,7 +76,7 @@ un esquema nuevo y una base nueva.
 | T1 | S1 | Cursor en el listado de ubicaciones + indice `(company_id, warehouse_id, id)` (#5, #6) | `feat(core,postgres)!: pagina el listado de ubicaciones por keyset` |
 | T2 | S2 | Cursor en la lectura de existencias por articulo | `feat(core,postgres)!: pagina las existencias por articulo` |
 | T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expose the computed available quantity` (`c01f24a`) |
-| T4 | S5 | Asignacion FIFO por lote + puerto del orden de ingreso | `feat(core,postgres): imputa lo reservado por FIFO de lote` |
+| T4 | S5 | Asignacion FIFO por lote + puerto del orden de ingreso | `feat(core,postgres): impute the commitment by lot in arrival order` |
 | T5 | S6 | `version` en `stock`, conflicto con nombre propio, rebuild | `feat(core,postgres)!: versiona la existencia contra la actualizacion perdida` |
 
 ## Log
@@ -154,3 +154,45 @@ existencias estaba en vuelo podia pedir la fisica de un par y las reservas de ot
 arma una sola vez antes de la primera lectura, con dos casos que fallan contra el codigo anterior y
 pasan con el arreglo. Los otros dos hallazgos (`R2-001` el nombre de `findActiveFor`, `R2-002` los
 constantes del test) son cosmeticos y quedan anotados sin tocar.
+
+L11 — T4 en marcha. Decisiones del humano, textuales en el cuestionario: la asignacion por lote vive
+en una **clase nueva** (`LotAvailabilityQueries`) para no tocar lo aprobado en T3, y la existencia sin
+lote **se informa aparte, con `lotId: null`**, participando del reparto en su lugar del orden. Lo que
+se fija antes de escribir, porque S5 no lo decia:
+
+- **Forma**: `LotAvailabilityQueries` recibe los tres puertos (`StockReader`, `ReservationReader`,
+  `LotArrivalReader`). `byPair({ articleId, warehouseId })` devuelve `LotStockLevels`: los tres niveles
+  del par —los mismos numeros que `AvailabilityQueries.byPair`— mas `lots`, una entrada por identidad
+  del par: `{ lotId: LotId | null, physical, reserved, available }`.
+- **Puerto nuevo** en `application/stock/ports.ts`: `LotArrivalReader.firstEntryOrder(keys)` con
+  `LotArrivalKey = { articleId, warehouseId, lotId: LotId | null }`, y responde `ReadonlyMap<string,
+  number>` —la clave es la identidad del lote, `lotIdentity(articleId, warehouseId, lotId)`, hermana de
+  `stockIdentity` y `pairIdentity`— con el `recorded_seq` del **primer ingreso** de esa identidad en ese
+  almacen. Es la unica nocion de orden que el inventario tiene.
+- **Reparto**: una reserva que nombra lote se imputa a **ese** lote, cruce la ubicacion que cruce; lo
+  comprometido que **no** nombra lote se reparte FIFO, lote mas viejo primero, sin pasar la fisica de
+  cada lote. Lo que no entra en ningun lote sigue contando en el total del par; el disponible de cada
+  lote se recorta en cero y nunca es negativo.
+- **Sin historial**: un lote cuya llegada no aparece en el historial va **despues** de todos los que si
+  aparecen —no puede probar que sea mas viejo—, con el id como desempate para que dos corridas den el
+  mismo orden.
+- **Los totales no pueden divergir**: la suma de `physical` de las entradas es el `physical` del par, y
+  lo mismo con `reserved`. Eso es un caso del spec, no un comentario.
+- Fuera: FEFO (necesita el vencimiento del lote, que es del catalogo) y repartir lo reservado entre
+  ubicaciones.
+
+L12 — T4 cerrada. La implemento un worker delegado por presupuesto de contexto: `LotAvailabilityQueries`
+con los tres puertos, `LotArrivalReader` en `application/stock/ports.ts`, `lotIdentity` al lado de sus
+hermanas, `PgLotArrivalReader` sobre `min(recorded_seq)` del historial con el indice
+`movement_lot_arrival`, suite de contrato nueva y docs de los dos paquetes. Dos huecos de L11 que el
+worker tuvo que cerrar y que quedan como decision: el sobrante que no entra en ningun lote se informa
+como la entrada sin lote con fisica cero —asi el invariante de totales se cumple sin esconder nada—, y
+`pairOf` se exporta desde `availability.ts` en vez de duplicar la normalizacion del par.
+
+L13 — Correccion del padre sobre la entrega del worker: el tope del reparto FIFO era la fisica entera
+del lote, y no lo que el lote tiene **libre**. Una reserva que nombra un lote ya lo compromete, asi que
+el reparto de lo «cualquiera» solo puede tomar `fisica − ya comprometido`; con el tope viejo el lote
+quedaba comprometido por encima de su fisica y el sobrante caia en un lote mas nuevo, que es justo lo
+que el FIFO tiene que evitar. Caso nuevo: un lote con 5 fisicos, una reserva nombrada de 4 y una de 3
+sin lote deja 1 al lote viejo y 2 al nuevo —falla con el codigo del worker, pasa con el arreglo—.
+Verificado despues del arreglo: `pnpm check` verde, core 429 casos y postgres 192 con base real.

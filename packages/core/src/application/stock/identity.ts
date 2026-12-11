@@ -36,3 +36,21 @@ export function stockIdentity(articleId: ArticleId, parts: StockIdentityParts): 
 export function pairIdentity(articleId: ArticleId, warehouseId: WarehouseId): string {
   return JSON.stringify([articleId.value, warehouseId.value]);
 }
+
+/**
+ * Clave en memoria de un lote dentro de un almacen: la identidad del orden de ingreso.
+ *
+ * Es el lote y el almacen, sin la ubicacion: el ingreso que el historial registra es del lote al
+ * almacen, y en que estante quedo es otra pregunta. `lotId: null` es la existencia sin lote, que es
+ * una identidad valida y tambien tiene su primer ingreso.
+ *
+ * Es un JSON y no una concatenacion por la misma razon que las otras dos claves: ningun
+ * identificador puede fabricar la clave de otro lote partiendo el separador.
+ */
+export function lotIdentity(
+  articleId: ArticleId,
+  warehouseId: WarehouseId,
+  lotId: LotId | null,
+): string {
+  return JSON.stringify([articleId.value, warehouseId.value, lotId?.value ?? null]);
+}

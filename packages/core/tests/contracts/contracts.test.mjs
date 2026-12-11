@@ -6,6 +6,7 @@ import {
   locationDirectoryContract,
   locationReaderContract,
   locationWriterContract,
+  lotArrivalReaderContract,
   movementReaderContract,
   movementWriterContract,
   reservationReaderContract,
@@ -18,7 +19,7 @@ import {
   warehouseReaderContract,
   warehouseWriterContract,
 } from '../../dist/contracts/index.js';
-import { CompanyId, Movement, Warehouse } from '../../dist/index.js';
+import { CompanyId, lotIdentity, Movement, Warehouse } from '../../dist/index.js';
 
 // Dobles en memoria: existen solo para ejecutar las suites de contrato una vez. Un adaptador real
 // corre las mismas suites contra su motor.
@@ -426,6 +427,42 @@ function createLocationDirectory() {
   };
 }
 
+/**
+ * Orden de ingreso en memoria: la secuencia es la posicion del sembrado, como el historial real. El
+ * primer ingreso de una identidad es el que queda, asi que sembrarla dos veces no la rejuvenece.
+ */
+function createLotArrivals() {
+  const entries = new Map();
+  let seq = 0;
+
+  return {
+    firstEntryOrder: async (keys) => {
+      const found = new Map();
+
+      for (const key of keys) {
+        const identity = lotIdentity(key.articleId, key.warehouseId, key.lotId);
+        const stored = entries.get(identity);
+
+        if (stored !== undefined) {
+          found.set(identity, stored);
+        }
+      }
+
+      return found;
+    },
+    seedEntries: async (keys) => {
+      for (const key of keys) {
+        seq += 1;
+        const identity = lotIdentity(key.articleId, key.warehouseId, key.lotId);
+
+        if (!entries.has(identity)) {
+          entries.set(identity, seq);
+        }
+      }
+    },
+  };
+}
+
 const unitOfWorkRequests = [];
 
 function createUnitOfWork() {
@@ -507,9 +544,16 @@ locationReaderContract({
   },
 });
 
+lotArrivalReaderContract({
+  createReader: createLotArrivals,
+  seedEntries: async (reader, keys) => {
+    await reader.seedEntries(keys);
+  },
+});
+
 unitOfWorkContract({ createUnitOfWork, requests: () => unitOfWorkRequests });
 
-test('the contracts subpath exposes exactly the fifteen suites', async () => {
+test('the contracts subpath exposes exactly the sixteen suites', async () => {
   const contracts = await import('@pazos-dev/inventory-core/contracts');
 
   assert.deepEqual(Object.keys(contracts).sort(), [
@@ -517,6 +561,7 @@ test('the contracts subpath exposes exactly the fifteen suites', async () => {
     'locationDirectoryContract',
     'locationReaderContract',
     'locationWriterContract',
+    'lotArrivalReaderContract',
     'movementReaderContract',
     'movementWriterContract',
     'reservationReaderContract',
