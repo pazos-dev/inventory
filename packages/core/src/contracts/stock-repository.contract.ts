@@ -557,7 +557,8 @@ export function stockRepositoryContract({
     const repository = await createRepository();
     await repository.replaceAll([atVersion(stock(article, first, lot, 11), 2)]);
 
-    // La reconstruccion decide la version que calculo: ni compara ni exige continuidad.
+    // La reconstruccion no compara versiones ni exige continuidad: escribe la que calculo, y solo la
+    // guardada la empuja hacia arriba cuando se quedo atras.
     await repository.replaceAll([
       atVersion(stock(article, first, lot, 17), 7),
       atVersion(stock(article, second, null, 19), 0),
@@ -575,5 +576,78 @@ export function stockRepositoryContract({
         .join('|'),
       [`${first.value}|17|7`, `${second.value}|19|0`].sort().join('|'),
     );
+  });
+
+  test('stock repository moves a replaced row past the version it was stored with', async () => {
+    const repository = await createRepository();
+    // La fila guardada quedo en cinco y la reconstruccion cuenta dos: el numero calculado alcanza
+    // para un escritor que recien lee, no para uno que leyo la cinco antes de reconstruir.
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 5)]);
+
+    await repository.replaceAll([atVersion(stock(article, first, lot, 17), 2)]);
+    const found = await repository.findMany([key(article, first, lot)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 17);
+    // La epoca: la version guardada empuja la calculada, y nadie queda con un numero que la continue.
+    equal(found[0]?.version, 6);
+  });
+
+  test('stock repository rejects the write of a reader that read before the rebuild', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 5)]);
+
+    // El lector vivo leyo la cinco antes de la reconstruccion, asi que lleva la seis en la mano.
+    await repository.replaceAll([atVersion(stock(article, first, lot, 17), 2)]);
+
+    const stale = await failureOf(repository.saveMany([atVersion(stock(article, first, lot, 23), 6)]));
+
+    ok(stale instanceof StockVersionConflictError);
+    equal(stale.name, 'StockVersionConflictError');
+    equal(stale.version, 6);
+    equal(stale.storedVersion, 6);
+    equal(stale.key.lotId?.value, lot.value);
+
+    // La escritura vieja no pisa nada: la cantidad reconstruida queda como estaba.
+    const kept = await repository.findMany([key(article, first, lot)]);
+    equal(kept.length, 1);
+    equal(kept[0]?.quantity.value, 17);
+    equal(kept[0]?.version, 6);
+
+    // Quien leyo despues de reconstruir tiene la seis y escribe la siete: esa si continua la fila.
+    await repository.saveMany([atVersion(stock(article, first, lot, 23), 7)]);
+    const found = await repository.findMany([key(article, first, lot)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 23);
+    equal(found[0]?.version, 7);
+  });
+
+  test('stock repository writes the computed version for an identity the store does not have', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 5)]);
+
+    // La identidad nueva no tiene fila guardada de donde avanzar: la version es exactamente la que la
+    // reconstruccion conto, sin bump.
+    await repository.replaceAll([atVersion(stock(article, first, otherLot, 13), 2)]);
+    const found = await repository.findMany([key(article, first, otherLot)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 13);
+    equal(found[0]?.version, 2);
+  });
+
+  test('stock repository keeps the computed version when the stored one is already behind', async () => {
+    const repository = await createRepository();
+    await repository.replaceAll([atVersion(stock(article, first, lot, 11), 3)]);
+
+    // El historial cuenta cuatro movimientos sobre una fila que quedo en tres: la guardada no empuja
+    // nada porque el numero calculado ya esta adelante.
+    await repository.replaceAll([atVersion(stock(article, first, lot, 17), 4)]);
+    const found = await repository.findMany([key(article, first, lot)]);
+
+    equal(found.length, 1);
+    equal(found[0]?.quantity.value, 17);
+    equal(found[0]?.version, 4);
   });
 }

@@ -23,6 +23,7 @@ import {
   CompanyId,
   lotIdentity,
   Movement,
+  Stock,
   StockVersionConflictError,
   Warehouse,
 } from '../../dist/index.js';
@@ -242,6 +243,17 @@ function createStockRepository(initial = []) {
       )
       .sort(compareStockOrder);
 
+  /** La existencia con otra version: la que va a tener la fila una vez reescrita. */
+  const atVersion = (stock, version) =>
+    new Stock({
+      articleId: stock.articleId.value,
+      warehouseId: stock.warehouseId.value,
+      lotId: stock.lotId?.value ?? null,
+      locationId: stock.locationId?.value ?? null,
+      quantity: stock.quantity.value,
+      version,
+    });
+
   return {
     findMany: async (keys) =>
       keys.flatMap(({ articleId, warehouseId, lotId, locationId }) => {
@@ -295,9 +307,26 @@ function createStockRepository(initial = []) {
     // En memoria no hay concurrencia que frenar: el doble no bloquea nada.
     lockByPairs: async () => {},
     saveMany,
+    /**
+     * La reescritura es una epoca, como la del adaptador: cada fila guardada deja la version del lote
+     * o la siguiente a la guardada, la que este mas adelante, asi un lector que leyo antes de
+     * reconstruir no puede continuarla. Lo que no estaba guardado lleva la version calculada.
+     */
     replaceAll: async (batch) => {
+      const replaced = new Map();
+
+      for (const stock of batch) {
+        const stored = stocks.get(key(stock));
+        const version =
+          stored === undefined ? stock.version : Math.max(stock.version, stored.version + 1);
+        replaced.set(key(stock), version === stock.version ? stock : atVersion(stock, version));
+      }
+
       stocks.clear();
-      await write(batch);
+
+      for (const [identity, stock] of replaced) {
+        stocks.set(identity, stock);
+      }
     },
     seedStocks: write,
   };

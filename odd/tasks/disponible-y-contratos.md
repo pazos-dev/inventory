@@ -283,3 +283,21 @@ la fachada no expone: los lei de ahi en vez de adivinar. Dos criticos, y los dos
 Verificado: `pnpm check` verde con core **442** y postgres **201** contra base real, RED observado en los
 tres casos nuevos contra el doble y contra la base, y un diferencial de las suites que el pedido no
 nombraba con los mismos conteos antes y despues.
+
+L19 — Cierre de `R3-001`: la reconstruccion **ahora si es una epoca**, y el corte es del adaptador, no
+del core. `replaceAll` lee las versiones guardadas de la empresa dentro de la misma transaccion y la
+misma ventana exclusiva que ya toma, y escribe por fila `max(calculada, guardada + 1)`; la identidad que
+no tiene fila guardada escribe la calculada. `saveMany` no cambia: su regla «acepta `V` si lo previo
+—la fila o la ausencia, que vale `0`— es `V − 1`» rechaza justamente el `guardada + 1` que lleva un
+lector vivo, porque la fila reconstruida quedo en `>= guardada + 1` y nunca en `guardada`.
+
+El core queda intacto: `rebuild.ts` sigue contando el historial y su caso de la deriva sigue viendo
+`findMany: 0`, porque la lectura pasa adentro de `replaceAll`. Cuatro casos nuevos en la suite de
+contrato del repositorio, que corren contra el doble en memoria **y** contra la base; dos de ellos
+fallan con `2 !== 6` contra el codigo anterior, que es exactamente el agujero: la reconstruccion
+reseteaba el contador y el escritor viejo pasaba. Verificado: `pnpm check` verde con core **446** y
+postgres **205**. La documentacion de los dos paquetes dejo de decir que el agujero esta abierto.
+
+Lo que queda abierto de este arreglo, dicho sin maquillar: una reconstruccion paga una lectura extra de
+las existencias de la empresa (las mismas que borra enseguida) y una segunda reconstruccion sobre un
+historial sin cambios sube la version uno por corrida; las cantidades no cambian.

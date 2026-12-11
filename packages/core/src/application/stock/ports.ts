@@ -184,9 +184,10 @@ export interface StockRepository extends StockReader {
    *
    * La comparacion y la escritura son un solo paso del adaptador. `lockByPairs` cierra la ventana del
    * par y la version la de la identidad, que es la ventana de quien escribe sin pedir ese bloqueo.
-   * La version **no es una epoca**: despues de una reconstruccion, un escritor que leyo la version
-   * `N` antes escribe `N + 1`, que es justo lo que la reconstruccion pudo dejar guardado al recalcular
-   * la misma historia, y su cantidad vieja se acepta.
+   * Esa misma comparacion es la que cierra la escritura que salio de una lectura anterior a una
+   * reconstruccion: `replaceAll` es una epoca y deja la fila al menos uno por encima de la que estaba
+   * guardada, asi que la escritura de ese lector —que lleva `guardada + 1`— no continua la fila y se
+   * rechaza.
    */
   saveMany(stocks: readonly Stock[]): Promise<void>;
 
@@ -207,8 +208,16 @@ export interface StockRepository extends StockReader {
    *
    * `saveMany` escribe lo que recibe y deja el resto como estaba, comparando la version de cada
    * existencia; `replaceAll` es la unica forma de hacer que el guardado y el historial digan lo
-   * mismo, asi que la reconstruccion la necesita. No compara: escribe exactamente la version que
-   * cada existencia trae, porque ese valor lo decide la reconstruccion.
+   * mismo, asi que la reconstruccion la necesita. No compara continuidad: la version que escribe cada
+   * existencia es la que la reconstruccion calculo, salvo que la guardada ya este mas adelante, y en
+   * ese caso escribe `guardada + 1`.
+   *
+   * Esa es la epoca. La reconstruccion recalcula la version contando el historial, asi que su numero
+   * puede coincidir con el que un lector leyo antes de la reescritura y tiene en la mano, y sin la
+   * epoca su cantidad vieja continuaria la fila reconstruida. Leer las versiones guardadas y dejarlas
+   * uno mas adelante es lo que deja a esa escritura sin un numero que la continue: `saveMany` la
+   * rechaza con `StockVersionConflictError` en vez de pisar lo reconstruido. La lectura va adentro de
+   * la misma transaccion y de la ventana exclusiva que la reescritura ya pide, antes del borrado.
    */
   replaceAll(stocks: readonly Stock[]): Promise<void>;
 }

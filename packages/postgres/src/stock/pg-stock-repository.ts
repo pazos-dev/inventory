@@ -1,9 +1,10 @@
-import type { CompanyId, Stock, StockPair, StockRepository } from '@pazos-dev/inventory-core';
+import type { CompanyId, StockKey, StockPair, StockRepository } from '@pazos-dev/inventory-core';
 import {
   ArticleId,
   LocationId,
   LotId,
   pairIdentity,
+  Stock,
   StockVersionConflictError,
   stockIdentity,
   WarehouseId,
@@ -32,6 +33,15 @@ type RejectedRow = {
   location_id: string | null;
   version: number;
   stored_version: number | null;
+};
+
+/** La identidad que guarda la tabla y la version con la que quedo escrita. */
+type StoredVersionRow = {
+  article_id: string;
+  warehouse_id: string;
+  lot_id: string | null;
+  location_id: string | null;
+  version: number;
 };
 
 function placeholders(count: number): string {
@@ -67,8 +77,8 @@ function sameIdentity(left: string, right: string): string {
  * El unico indice unico de `stock` es `nulls not distinct` sobre esas cuatro columnas: el upsert lo
  * nombra tal cual y encuentra la fila aunque el lote o la ubicacion sean null, sin centinelas.
  *
- * Sin comparacion de version: es la escritura de `replaceAll`, y ahi la version la decide la
- * reconstruccion, que calculo el valor.
+ * Sin comparacion de version: es la escritura de `replaceAll`, y ahi la version ya viene decidida por
+ * la epoca que arma esa reescritura.
  */
 function upsertSql(count: number): string {
   return (
@@ -141,6 +151,42 @@ function distinctByIdentity(stocks: readonly Stock[]): readonly Stock[] {
   return [...byIdentity.values()];
 }
 
+/** La existencia con la version que la fila va a tener: el constructor del dominio la valida. */
+function atVersion(stock: Stock, version: number): Stock {
+  return new Stock({
+    articleId: stock.articleId.value,
+    warehouseId: stock.warehouseId.value,
+    lotId: stock.lotId?.value ?? null,
+    locationId: stock.locationId?.value ?? null,
+    quantity: stock.quantity.value,
+    version,
+  });
+}
+
+/**
+ * La version que deja una reescritura: la que la reconstruccion conto, o una mas adelante que la
+ * guardada.
+ *
+ * La reconstruccion recalcula la cuenta de escrituras contando el historial, asi que su numero puede
+ * volver a uno que un lector ya tenia en la mano: leyo `N` y lleva `N + 1`. Dejar la fila en
+ * `stored + 1` pone la epoca por encima de cualquier version que ese lector pueda nombrar, asi que su
+ * escritura deja de continuar la fila y `saveMany` la rechaza. El numero calculado se conserva cuando
+ * ya esta adelante: la fila guardada solo puede empujar hacia arriba.
+ */
+function epochVersion(computed: number, stored: number | undefined): number {
+  return stored === undefined ? computed : Math.max(computed, stored + 1);
+}
+
+/** La clave de la fila guardada: el error la lleva y la epoca la usa para correlacionar. */
+function keyOfRow(row: RejectedRow | StoredVersionRow): StockKey {
+  return {
+    articleId: new ArticleId(row.article_id),
+    warehouseId: new WarehouseId(row.warehouse_id),
+    lotId: row.lot_id === null ? null : new LotId(row.lot_id),
+    locationId: row.location_id === null ? null : new LocationId(row.location_id),
+  };
+}
+
 /**
  * El lote repartido en rondas de identidades distintas: la ronda `n` lleva la `n`-esima aparicion de
  * cada identidad, en el orden en que llegaron.
@@ -187,12 +233,7 @@ function roundsByIdentity(stocks: readonly Stock[]): readonly (readonly Stock[])
 
 /** El error que explica la fila que el statement no escribio, con la clave y las dos versiones. */
 function rejectionOf(row: RejectedRow): StockVersionConflictError {
-  const key = {
-    articleId: new ArticleId(row.article_id),
-    warehouseId: new WarehouseId(row.warehouse_id),
-    lotId: row.lot_id === null ? null : new LotId(row.lot_id),
-    locationId: row.location_id === null ? null : new LocationId(row.location_id),
-  };
+  const key = keyOfRow(row);
 
   return row.stored_version === null
     ? StockVersionConflictError.withoutRow(key, row.version)
@@ -266,20 +307,32 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
     // digan lo mismo. `transaction` se une a la que abrio quien llama, si la hay.
 
     // Aca si vale quedarse con la ultima aparicion de cada identidad —que el borrado de abajo deja
-    // como valor final—: `replaceAll` no compara versiones, asi que el orden de una identidad
+    // como valor final—: la reescritura no compara versiones, asi que el orden de una identidad
     // repetida no cambia lo guardado.
     const distinct = distinctByIdentity(stocks);
 
     const replace = async () => {
       const company = this.session.requireCompany();
 
+      // La foto de las versiones guardadas va antes del borrado y adentro de esta misma transaccion:
+      // reemplazar es una epoca, y la epoca se mide contra lo que el borrado se lleva.
+      const stored = await this.#storedVersions(company);
+      const epoch = distinct.map((stock) => {
+        const computed = epochVersion(
+          stock.version,
+          stored.get(stockIdentity(stock.articleId, stock)),
+        );
+
+        return computed === stock.version ? stock : atVersion(stock, computed);
+      });
+
       // El borrado alcanza solo a las filas de la empresa: la reconstruccion de una no reescribe las
       // demas, que ni siquiera ve.
       await this.session.query('delete from stock where company_id = $1', [company.value]);
 
-      // La version que trae cada existencia se escribe tal cual: la reconstruccion la calculo.
-      for (let start = 0; start < distinct.length; start += ROWS_PER_STATEMENT) {
-        const batch = distinct.slice(start, start + ROWS_PER_STATEMENT);
+      // La version de cada existencia ya es la de la epoca: se escribe tal cual.
+      for (let start = 0; start < epoch.length; start += ROWS_PER_STATEMENT) {
+        const batch = epoch.slice(start, start + ROWS_PER_STATEMENT);
         await this.session.query(upsertSql(batch.length), valuesOf(company, batch));
       }
     };
@@ -302,6 +355,31 @@ export class PgStockRepository extends PgStockReader implements StockRepository 
 
     // Suelta: abre su propia ventana exclusiva de la empresa, que es lo que una reescritura necesita.
     await this.session.transaction(undefined, replace, true);
+  }
+
+  /**
+   * Las versiones guardadas de la empresa antes de reescribirlas, por identidad.
+   *
+   * Se lee adentro de la misma transaccion que el borrado y despues de la ventana exclusiva: afuera
+   * seria la foto de otro instante. La reconstruccion reemplaza la proyeccion entera de la empresa,
+   * asi que lo que se lee es el mismo conjunto que el borrado se lleva, y no hace falta acotarlo por
+   * las identidades del lote.
+   */
+  async #storedVersions(company: CompanyId): Promise<ReadonlyMap<string, number>> {
+    const { rows } = await this.session.query<StoredVersionRow>(
+      'select article_id, warehouse_id, lot_id, location_id, version ' +
+        'from stock where company_id = $1',
+      [company.value],
+    );
+    const versions = new Map<string, number>();
+
+    for (const row of rows) {
+      const key = keyOfRow(row);
+
+      versions.set(stockIdentity(key.articleId, key), row.version);
+    }
+
+    return versions;
   }
 
   /**
