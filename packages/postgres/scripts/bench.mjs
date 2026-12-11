@@ -104,12 +104,12 @@ async function seed(pool) {
   // La identidad de un lote no se repite: si el tramo se rompiera, el banco sembraria la reentrada
   // que el catalogo no permite y las mediciones dejarian de describir el caso real. Se afirma aca en
   // vez de confiar en el calculo.
-  const { rows: kinds } = await pool.query(
+  const { rows: lotCountRows } = await pool.query(
     'select count(distinct destination_lot_id)::int as lots from movement',
   );
   const expected = Math.min(LOTS, movements);
-  if (kinds[0].lots !== expected) {
-    throw new Error(`el sembrado dejo ${kinds[0].lots} lotes y esperaba ${expected}`);
+  if (lotCountRows[0].lots !== expected) {
+    throw new Error(`el sembrado dejo ${lotCountRows[0].lots} lotes y esperaba ${expected}`);
   }
 
   await pool.query(

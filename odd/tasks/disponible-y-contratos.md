@@ -371,3 +371,9 @@ documento.
 Dejo escrito lo que aprendi, porque es lo unico que evita la tercera: **cada vez que una consulta pasa
 de una a dos llamadas, la captura de los argumentos va antes de la primera**. El defecto no lo encontro
 un test mio; lo encontro la revision, dos veces.
+
+L24 — Los dos ultimos hallazgos, cosmeticos y aplicados: `kinds` paso a `lotCountRows` en la asercion
+del banco, y el test del lector nombra `LOT_PARAMETER` en vez de indexar `parameters[3]` sin
+explicacion. Cuatro lineas, ninguna de comportamiento. Con esto la revision dejo de encontrar defectos y
+paso a encontrar nombres: la senal de que el codigo convergio. `pnpm check` verde: core 446, postgres
+206.

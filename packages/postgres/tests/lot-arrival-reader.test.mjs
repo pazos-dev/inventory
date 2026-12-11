@@ -8,6 +8,10 @@ import { PgLotArrivalReader } from '../dist/index.js';
 const article = new ArticleId('ART-1');
 const warehouse = new WarehouseId('WH-1');
 
+// Los parametros de la consulta del adaptador son empresa, articulos, almacenes y lotes: el lote va
+// cuarto, y se nombra para que el doble no dependa de un indice sin explicacion.
+const LOT_PARAMETER = 3;
+
 function key(lotId) {
   return { articleId: article, warehouseId: warehouse, lotId };
 }
@@ -24,7 +28,7 @@ function sessionThatMutates(keys, mutation) {
     session: {
       requireCompany: () => new CompanyId('bench'),
       query: async (_sql, parameters) => {
-        asked.push(parameters[3]);
+        asked.push(parameters[LOT_PARAMETER]);
 
         if (asked.length === 1) {
           mutation(keys);
