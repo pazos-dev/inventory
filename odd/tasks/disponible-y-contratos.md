@@ -301,3 +301,32 @@ postgres **205**. La documentacion de los dos paquetes dejo de decir que el aguj
 Lo que queda abierto de este arreglo, dicho sin maquillar: una reconstruccion paga una lectura extra de
 las existencias de la empresa (las mismas que borra enseguida) y una segunda reconstruccion sobre un
 historial sin cambios sube la version uno por corrida; las cantidades no cambian.
+
+L20 — Los benchmarks encontraron un defecto real en T4, y la migracion quedo verificada.
+
+**El defecto.** `firstEntryOrder` tardaba **103 s con 1.000.000 de movimientos** y 500 lotes, y crecia
+con el historial y no con los lotes. La causa no era el indice —`movement_lot_arrival` estaba bien— sino
+la forma de la consulta: el cruce `join unnest(...) on asked.lot_id is not distinct from
+movement.destination_lot_id` no sirve como prefijo del indice, asi que el planificador terminaba
+ordenando **499 millones** de filas (el producto entre las 500 claves y el historial). Medido con
+`EXPLAIN (ANALYZE, BUFFERS)`: 186 s con los lotes entrando al principio y **305 s** con los lotes
+repartidos en el historial, que es el caso realista.
+
+Arreglado sin tocar el puerto ni la semantica: cada identidad se resuelve con una subconsulta
+correlacionada —el `min(recorded_seq)` de su tramo en el indice— y el lote se compara con **igualdad**,
+con el caso sin lote en una segunda consulta con `is null`. Resultado con el mismo millon de movimientos
+y los lotes repartidos: **22,5 ms** de mediana, `Index Cond` sobre las cuatro columnas y 500 busquedas de
+indice, ninguna fila ordenada. Los cinco casos de contrato del puerto siguen verdes, sin cambios.
+
+**El resto, medido y sin sorpresas** (1.000.000 de movimientos, 500 existencias, 200 reservas):
+`findByPairs` 9,2 ms; pagina por keyset de 101 filas 6,6 ms; `findMany` de una clave 4,0 ms;
+`saveMany` leyendo y escribiendo una fila 8,8 ms; `replaceAll` —la lectura de versiones de la epoca mas
+el reemplazo de 500 filas— 68,1 ms. El script queda en `packages/postgres/scripts/bench.mjs` para que
+los numeros se puedan reproducir.
+
+**La migracion.** Verificada sobre una base con **200.000 existencias** creada sin la columna:
+`alter table stock add column version integer not null default 0` tarda **5 ms** porque es solo
+metadatos, el chequeo como `not valid` mas `validate` tarda **69 ms**, y las 200.000 filas quedan en
+version `0`. Contra el motor: la fila migrada se lee con cantidad 10 y version 0, la primera escritura
+la deja en 20 y version 1, y la escritura que salio de la lectura vieja se rechaza con
+`StockVersionConflictError`. La receta quedo en §Migrar una base existente del README de postgres.

@@ -385,7 +385,7 @@ la excepción que no toca la base: comprueba el corte de `schema/` y el lector q
 | `StockReader` · `StockRepository` | `stock` | `findMany` compara con `is not distinct from`, para no perder la existencia sin lote ni ubicar; `findByPairs` va en un solo viaje; `findByArticle` pagina por `limit`/`offset` y `findByArticleAfter` por keyset, las dos en orden de almacén, lote y ubicación con los nulos primero —el mismo, para que den el mismo recorrido—, y en la de cursor un cursor que no existe falla con `UnknownStockCursorError` en vez de responder una página vacía; `lockByPairs` toma `pg_advisory_xact_lock` por par —el bloqueo de fila no bloquea la identidad que todavía no existe—, con las claves ordenadas para que dos registros no se esperen en círculo, y es lo que cierra la ventana entre la lectura y el `saveMany` absoluto; la columna `version` es la cuenta de escrituras y `saveMany` compara y escribe en un solo statement —acepta la escritura solo si el valor previo de la clave, la fila o la ausencia, es `version - 1`, y la que no continúa rechaza el lote entero con `StockVersionConflictError`, y un lote que repite una identidad la escribe en rondas, en el orden en que llega, no con un solo valor final—, mientras `replaceAll` es la época: antes de borrar lee las versiones guardadas de la empresa en la misma transacción y escribe `max(calculada, guardada + 1)` por fila —la identidad que no estaba guardada lleva exactamente la calculada—, así el lector que leyó antes de reconstruir no tiene una versión que continúe la fila reconstruida. |
 | `StockMinimumReader` · `StockMinimumWriter` | `stock_minimum` | El par es la clave y `minimum` nulo es «sin mínimo»; `remove` no falla si el par no estaba. |
 | `ReservationReader` · `ReservationWriter` | `reservation` | `findActiveFor` solo ve las `active`, y las `expired` solo cuando la bandera `includeExpired` las pide —el índice del par activo sirve al camino por defecto, no a ese—; `updateStatus` responde si el id existe, no si cambió. |
-| `LotArrivalReader` | `movement` | `firstEntryOrder` responde el `min(recorded_seq)` del **primer ingreso** de cada identidad —artículo, almacén y lote, con la ubicación afuera—, cruzando `destination_lot_id` con `is not distinct from` para no perder el ingreso sin lote; una identidad sin historial no aparece en la respuesta, y el instante de la secuencia viaja como número y no como el texto del `bigint`. |
+| `LotArrivalReader` | `movement` | `firstEntryOrder` responde el `min(recorded_seq)` del **primer ingreso** de cada identidad —artículo, almacén y lote, con la ubicación afuera—, comparando `destination_lot_id` con igualdad y resolviendo el ingreso sin lote en una segunda consulta; una identidad sin historial no aparece en la respuesta, y el instante de la secuencia viaja como número y no como el texto del `bigint`. |
 | `UnitOfWork` | la conexión | `run` abre una transacción, traduce `snapshot` y `exclusive`, y deja el trabajo adentro; una anidada se une a la de afuera. |
 
 **`listAfter` es un rango, no un salto.** La consulta es
@@ -438,15 +438,20 @@ el cursor es `null` y no hay nada que comprobar. La comprobación usa el mismo a
 —empresa, artículo y filtros—, así que un cursor que el filtro deja afuera tampoco está en esa
 secuencia y falla igual.
 
-**El orden de ingreso de un lote es el `min(recorded_seq)` de un `group by`.** `firstEntryOrder` cruza
-las identidades pedidas —tres listas paralelas con `unnest`— contra `movement` por artículo, almacén de
-destino y lote de destino, y agrupa para quedarse con la secuencia menor de cada identidad. Un ingreso
-es un movimiento con almacén de destino, sea una entrada o el lado de llegada de un traslado: el
-inventario sabe que el lote llegó, no por qué. El lote se compara con `is not distinct from` porque
-`destination_lot_id` nulo es la existencia sin lote y `null = null` sería desconocido; el artículo y el
-almacén viajan además como predicado suelto —no sólo adentro del `on`—, que es el predicado guía con
-el que entra `movement_lot_arrival` y no cambia el resultado. `occurred_at` no se usa para ordenar: la
-fecha del negocio puede llegar desordenada y lo que existió es el orden de registro.
+**El orden de ingreso de un lote es el `min(recorded_seq)` de su tramo en el índice.** `firstEntryOrder`
+resuelve cada identidad pedida con una subconsulta correlacionada —el `min(recorded_seq)` de empresa,
+artículo, almacén de destino y lote de destino—, así que el agregado es la primera entrada de su tramo
+en `movement_lot_arrival` y no un `group by` sobre el historial de la empresa. Un ingreso es un
+movimiento con almacén de destino, sea una entrada o el lado de llegada de un traslado: el inventario
+sabe que el lote llegó, no por qué.
+
+El lote se compara con **igualdad**, y el caso sin lote va en una segunda consulta con `is null`. No es
+estilo: `is not distinct from` no sirve como prefijo del índice, y con el cruce contra `unnest` el
+planificador degrada el agregado a recorrer el historial entero. Medido con **1.000.000 de movimientos**
+y 500 lotes repartidos en el historial (`scripts/bench.mjs`): **305 s** con el cruce contra **22,5 ms**
+de mediana con las dos consultas, 500 búsquedas de índice y ninguna fila ordenada. `occurred_at` no se
+usa para ordenar: la fecha del negocio puede llegar desordenada y lo que existió es el orden de
+registro.
 
 **La escritura de existencias compara la versión y escribe en un solo statement.** `saveMany` manda
 el lote como una fuente con nombre —`with asked (…) as (values …)`— a un `insert … select … on
@@ -476,6 +481,28 @@ statement toca identidades distintas y las versiones se comparan ronda por ronda
 llamador. `replaceAll` sí se queda con la última aparición: borra primero y escribe el valor final,
 así que el orden de una identidad repetida no cambia nada ahí.
 
+## Migrar una base existente
+
+Una base creada antes de la versión de la existencia incorpora la columna sin reescribir la tabla y sin
+backfill, porque el invariante del puerto dice que **la ausencia de fila cuenta como versión `0`**: toda
+fila vieja queda en `0`, que es exactamente el valor de una existencia que nadie movió por el camino
+versionado, y el primer escritor que la lea presentará `1` y pasará una vez.
+
+```sql
+alter table stock add column version integer not null default 0;
+alter table stock add constraint stock_version_non_negative check (version >= 0) not valid;
+alter table stock validate constraint stock_version_non_negative;
+```
+
+El primer statement es solo metadatos —Postgres 11 o posterior agrega la columna con su default sin
+tocar las filas—; el chequeo entra como `not valid` y se valida después, así la tabla se puede seguir
+leyendo y escribiendo mientras se comprueba. Medido sobre una base con **200.000 existencias**:
+`add column` en **5 ms** y el chequeo completo en **69 ms**.
+
+Verificado además contra el motor: una fila migrada se lee con cantidad `10` y versión `0`, la primera
+escritura la deja en `20` y versión `1`, y una escritura que salió de la lectura vieja se rechaza con
+`StockVersionConflictError` en vez de pisarla.
+
 ## Límites conocidos
 
 - **El conflicto sin fila no tiene respuesta en el puerto.** `PgWarehouseWriter`, `PgLocationWriter`
@@ -494,8 +521,9 @@ así que el orden de una identidad repetida no cambia nada ahí.
 - **Los contratos viajan compilados.** El subcamino `./contracts` de `@pazos-dev/inventory-core` es
   `dist/contracts` e importa `node:test`, y las pruebas de este paquete importan `dist/index.js`: hay
   que construir antes de probar (`pnpm build && pnpm test`).
-- **No hay migraciones ni Docker.** Un cambio de esquema es un `schema.sql` nuevo y una base nueva;
-  cambiar el esquema con datos adentro no es un caso de uso de este paquete.
+- **No hay motor de migraciones ni Docker.** Un cambio de esquema es un `schema.sql` nuevo y una base
+  nueva. La excepción conocida es agregar `version` a una base que ya tiene existencias: los dos
+  statements y su verificación están en §Migrar una base existente.
 - **La reconstrucción es una época.** `replaceAll` cierra la escritura que salió de una lectura
   anterior a una reconstrucción: lee las versiones guardadas en la ventana exclusiva y deja cada fila
   en `max(calculada, guardada + 1)`, así que la escritura vieja no continúa la fila y `saveMany` la
@@ -570,3 +598,4 @@ el hecho salda se escriben juntos o no se escriben.
 | `pnpm build` | emite `dist/`; hay que construirlo antes de probar, porque las pruebas leen `dist/` |
 | `pnpm test` | `node scripts/run-tests.mjs` sobre `tests/**/*.test.mjs`, en serie |
 | `pnpm check` | en la raíz del monorepo: typecheck, build y test de todos los paquetes |
+| `node scripts/bench.mjs [movimientos]` | siembra `inventory_bench` con ese historial (1.000.000 por defecto) y mide las consultas de la feature con reloj de pared y `EXPLAIN (ANALYZE, BUFFERS)`; `BENCH_RUNS` cambia las repeticiones y `BENCH_SEED_ONLY=1` solo siembra |
