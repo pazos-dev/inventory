@@ -213,6 +213,8 @@ vacía, y el core no la interpreta. `ReservationReader.findByReference` agrupa p
 reserva no los distingue. Ese cálculo necesita dos puertos, así que lo hace el caso de uso
 (`ReservationCommands.reserve`) y falla con `InsufficientAvailableStockError`, que lleva el par y los
 números. La regla del dominio es solo `cantidad positiva`: reservar `0` o menos no compromete nada.
+La misma resta es la que `AvailabilityQueries` publica para mostrar, con las dos granularidades
+(§Disponible).
 
 **Consumir la reserva es parte del movimiento que la salda.** Cuando `MovementCommands.register`
 recibe un `reference` y hay una reserva **activa** del mismo **par artículo + almacén** con esa
@@ -566,7 +568,7 @@ no puede escribir ni por accidente.
 | `StockQueries.list` | `(reader, { articleId, warehouseId?, locationId? }, query)` | 1 (`findByArticle`) | Una página de las existencias del artículo por `limit`/`offset`, una por lote y ubicación, la que no tiene lote y la que no está ubicada incluidas: con almacén solo las de ese par, con ubicación solo las de esa ubicación y con los dos solo las que cumplen las dos cosas; sin filtros, las de todos sus almacenes. `query` es `{ limit, offset }` y el caso de uso pide `limit + 1` y recorta para responder `hasMore`, como el resto de los listados. La página y el salto se validan antes del puerto, y un `offset` más allá del final es una página vacía. |
 | `StockQueries.listAfter` | `(reader, { articleId, warehouseId?, locationId? }, after, limit)` | 1 (`findByArticleAfter`) | La misma página, pero desde el cursor: `after` es `{ warehouseId, lotId?, locationId? }` —la clave de la última fila devuelta— o `null` para arrancar en la primera, y `limit` son las filas pedidas, con la misma sonda de `limit + 1` para `hasMore`. Es la lectura que camina el artículo entero sin volver a recorrer lo ya leído, y la que usa `total`. Los ids del cursor se validan antes del puerto. |
 | `StockQueries.total` | `(reader, { articleId, warehouseId?, locationId? })` | 1 (`findByArticleAfter`) o más | La suma de las cantidades de las existencias del artículo, recorriendo sus páginas con el cursor hasta la última: sin existencias, `0`. Es una derivación de las dos lecturas, no un camino de consulta propio, y la página del recorrido es la del flujo (`MAX_STREAM_LIMIT`) y no la de un listado, porque acá no pagina una pantalla sino una suma que necesita el artículo entero. Dos llamadas separadas a `list` y `total` no son una foto única —entre una y otra puede entrar un movimiento—, así que para comparar cantidad y detalle hay que quedarse con una sola respuesta. |
-| `StockQueries.levels` | `(stocks, reservations, { articleId, warehouseId })` | 1 (`findByPairs`) y 1 (`findActiveFor`) | Los tres niveles del par: `physical`, `reserved` y `available`. |
+| `StockQueries.levels` | `(stocks, reservations, { articleId, warehouseId })` | 1 (`findByPairs`) y 1 (`findActiveFor`) | Los tres niveles del par: `physical`, `reserved` y `available`, con el mismo recorte en cero que `AvailabilityQueries.byPair`, en quien delega (§Disponible). |
 
 ```ts
 // La pantalla pide una página: `limit`/`offset`.
@@ -641,6 +643,34 @@ sigue mostrando lo reservado tal como está guardado. El recorte es solo de la v
 de una reserva nueva usa la resta cruda, así que ese par rechaza cualquier alta hasta que se libere o
 se consuma algo (§Reservas)—. Un par sin existencias responde `0` en los tres niveles, y una reserva
 liberada, consumida o vencida no cuenta como reservada.
+
+### Disponible: la pregunta exacta y la del par
+
+`AvailabilityQueries` recibe los dos puertos en su constructor —ninguna de sus preguntas se contesta
+con uno solo— y responde `StockLevels` en las dos granularidades. Es una lectura, no una transacción:
+la foto de las existencias y la de las reservas pueden no coincidir.
+
+| Operación | Pide | Resultado |
+| --- | --- | --- |
+| `exact({ articleId, warehouseId, lotId?, locationId? })` | `findMany` con esa clave y `findActiveFor` con el par: una lectura por puerto | La disponible de **una existencia**: lo físico de ese lote en esa ubicación menos lo comprometido contra ella. Una clave sin fila de existencia responde física `0` con lo comprometido tal cual. |
+| `byPair({ articleId, warehouseId })` | `findByPairs` y `findActiveFor`, las dos con el par | La disponible del **par**: todas sus existencias menos todas sus reservas, cruzando lotes y ubicaciones. Es la pregunta de quien solo conoce el almacén. |
+
+**Una reserva sin lote o sin ubicación es «cualquiera» y no se imputa a una existencia concreta.**
+`exact` se queda solo con las reservas que nombran lote **y** ubicación iguales a la clave; una que
+deja un lado en `null` compromete el par y aparece únicamente en `byPair`. Imputarla a una fila sería
+inventar el lote que nadie eligió: repartir lo reservado entre lotes es del consumo, no de la lectura.
+
+**Una sola lectura de reservas por pregunta.** La exacta no tiene una lectura por clave: pide las del
+par y filtra en memoria, así que la misma pregunta no cuesta un segundo viaje.
+
+**El vencimiento lo manda el estado.** Por defecto solo descuenta lo `active`; con
+`{ includeExpired: true }` descuenta también lo `expired`, que sigue apartando mercadería hasta que
+alguien la libere. La bandera es la del puerto —`findActiveFor(pairs, options)`— y el instante nunca
+viaja en el pedido: el dominio no lee reloj y quien barre las vencidas ya movió el estado con
+`withStatus('expired')`.
+
+**Lo comprometido se informa tal cual y la disponible se recorta.** Si las reservas superan a la
+existencia, `reserved` aparece con su número y `available` en `0`, nunca negativo.
 
 ### Reconstruir la existencia desde el historial
 

@@ -302,16 +302,19 @@ function createReservationStore() {
 
   return {
     findById: async (id) => reservations.get(id.value) ?? null,
-    findActiveFor: async (pairs) =>
-      [...reservations.values()].filter(
+    findActiveFor: async (pairs, options) => {
+      const counted = options?.includeExpired === true ? ['active', 'expired'] : ['active'];
+
+      return [...reservations.values()].filter(
         (reservation) =>
-          reservation.status === 'active' &&
+          counted.includes(reservation.status) &&
           pairs.some(
             (pair) =>
               reservation.articleId.value === pair.articleId.value &&
               reservation.warehouseId.value === pair.warehouseId.value,
           ),
-      ),
+      );
+    },
     findByReference: async (reference) =>
       [...reservations.values()].filter(
         (reservation) => reservation.reference === reference,

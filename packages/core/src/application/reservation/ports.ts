@@ -6,6 +6,17 @@ import type {
 import type { StockPair } from '../stock/index.js';
 
 /**
+ * Que estados comprometen existencia.
+ *
+ * Por defecto solo `active`. Quien muestra disponible puede pedir tambien las `expired`: una reserva
+ * vencida sigue apartando mercaderia hasta que alguien la libere, y hay quien quiere ver el descuento.
+ * El instante no viaja aca porque el dominio no lee reloj: quien barre las vencidas ya movio el estado.
+ */
+export interface ReservationReadOptions {
+  readonly includeExpired?: boolean;
+}
+
+/**
  * Lectura de reservas, sin ninguna forma de escribir.
  *
  * `findActiveFor` lee varios pares articulo + almacen en una sola llamada porque el alta de una
@@ -17,10 +28,14 @@ export interface ReservationReader {
   findById(id: ReservationId): Promise<Reservation | null>;
 
   /**
-   * Solo las reservas **activas** de esos pares, de cualquier lote, ubicacion y referencia, sin
-   * orden garantizado: las consumidas, liberadas y vencidas ya no comprometen existencia.
+   * Las reservas **activas** de esos pares, de cualquier lote, ubicacion y referencia, sin orden
+   * garantizado: las consumidas y las liberadas ya no comprometen existencia. Con `includeExpired`
+   * entran tambien las vencidas.
    */
-  findActiveFor(pairs: readonly StockPair[]): Promise<readonly Reservation[]>;
+  findActiveFor(
+    pairs: readonly StockPair[],
+    options?: ReservationReadOptions,
+  ): Promise<readonly Reservation[]>;
 
   /** Todas las reservas de esa referencia, en cualquier estado, sin orden garantizado. */
   findByReference(reference: string): Promise<readonly Reservation[]>;

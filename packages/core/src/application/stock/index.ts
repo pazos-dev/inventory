@@ -1,3 +1,5 @@
+export type { AvailabilityKeyInput, AvailabilityPairInput } from './availability.js';
+export { AvailabilityQueries } from './availability.js';
 export { StockRebuildError } from './errors.js';
 export type { StockIdentityParts } from './identity.js';
 export { pairIdentity, stockIdentity } from './identity.js';

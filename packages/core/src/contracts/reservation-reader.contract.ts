@@ -101,6 +101,23 @@ export function reservationReaderContract({
     deepEqual(ids(both), ['RSV-ACTIVE', 'RSV-OTHER-WAREHOUSE']);
   });
 
+  test('reservation reader counts the expired ones only when the flag asks for them', async () => {
+    const reader = await createReader();
+    await seedReservations(reader, [
+      reservation('RSV-ACTIVE', 'SALE-1'),
+      reservation('RSV-EXPIRED', 'SALE-2', 'expired'),
+      reservation('RSV-RELEASED', 'SALE-3', 'released'),
+      reservation('RSV-CONSUMED', 'SALE-4', 'consumed'),
+    ]);
+
+    const byDefault = await reader.findActiveFor([pair(first)]);
+    const withExpired = await reader.findActiveFor([pair(first)], { includeExpired: true });
+
+    // La vencida sigue apartando mercaderia hasta que alguien la libere: la bandera decide si cuenta.
+    deepEqual(ids(byDefault), ['RSV-ACTIVE']);
+    deepEqual(ids(withExpired), ['RSV-ACTIVE', 'RSV-EXPIRED']);
+  });
+
   test('reservation reader returns every status of a reference', async () => {
     const reader = await createReader();
     await seedReservations(reader, [

@@ -75,7 +75,7 @@ un esquema nuevo y una base nueva.
 | --- | --- | --- | --- |
 | T1 | S1 | Cursor en el listado de ubicaciones + indice `(company_id, warehouse_id, id)` (#5, #6) | `feat(core,postgres)!: pagina el listado de ubicaciones por keyset` |
 | T2 | S2 | Cursor en la lectura de existencias por articulo | `feat(core,postgres)!: pagina las existencias por articulo` |
-| T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expone el disponible calculado` |
+| T3 | S3, S4 | Consultas de disponibilidad exacta y por par, con la bandera de vencidas | `feat(core,postgres): expose the computed available quantity` (`c01f24a`) |
 | T4 | S5 | Asignacion FIFO por lote + puerto del orden de ingreso | `feat(core,postgres): imputa lo reservado por FIFO de lote` |
 | T5 | S6 | `version` en `stock`, conflicto con nombre propio, rebuild | `feat(core,postgres)!: versiona la existencia contra la actualizacion perdida` |
 
@@ -124,3 +124,26 @@ L7 — «ok t3 pasamos hacerlo que es»: luz verde para T3. Se fijan antes de es
 spec no decia: «cualquiera» no se imputa en la consulta exacta, el disponible no es negativo, una sola
 lectura de reservas sirve a las dos consultas, los totales con el sumador existente, y la clase nueva
 aparte de `StockQueries`.
+
+L8 — T3 en marcha. Decisiones que la spec no decia y que se fijan antes de escribir: (a) la clase
+nueva es `AvailabilityQueries` en `application/stock/availability.ts` y recibe los dos puertos en el
+constructor, como pide S3; (b) devuelve `StockLevels` y usa `availableLevel`, que ya existen —el
+recorte en cero y la forma de los tres niveles no se reescriben—; (c) la bandera viaja como
+`ReservationReadOptions.includeExpired`, un solo tipo que usan la consulta y el puerto, con `false`
+por defecto; (d) la consulta exacta pregunta la existencia con `findMany([key])` y las reservas con
+`findActiveFor([pair])` —ningun puerto nuevo— y se queda con las reservas que nombran lote **y**
+ubicacion iguales a la clave, porque una reserva sin lote o sin ubicacion es «cualquiera» y solo
+compromete el par; (e) una clave sin fila de existencia responde fisica cero y lo comprometido tal
+cual, sin error, igual que el par sin existencias de `levels`.
+
+L9 — T3 cerrada. `AvailabilityQueries.exact` y `.byPair` en `application/stock/availability.ts`, con
+`StockLevels` y `availableLevel` reusados; `StockQueries.levels` ahora delega en `byPair`, asi la resta
+y el recorte en cero se escriben una sola vez y sus llamadores no cambian. El puerto gana el segundo
+parametro **opcional** `findActiveFor(pairs, options)`, que no rompe a ningun llamador: el adaptador de
+postgres pasa de `status = 'active'` a `status = any($4)` con la lista que arma la bandera. Siete casos
+nuevos en `packages/core/tests/application/availability.test.mjs` —RED primero, por export faltante— y
+un caso nuevo en la suite de contrato del lector de reservas, que corre contra el doble y contra la
+base. Verificado: `pnpm check` en verde (core 413 casos, postgres 187, con base real), y un diferencial
+con las suites de lo que el pedido no nombraba —movimientos, reservas y `levels`— da los mismos 77
+casos en el mismo estado antes y despues del cambio. Sin medir: el costo del viaje extra de la consulta
+exacta cuando la clave no tiene fila, que hoy es una `findMany` de una clave y nada mas.
