@@ -61,8 +61,10 @@ S5 — **Descontar por FIFO cuando se pide por almacen.** Palabras del humano: �
 descuenta por fifo». La consulta por par devuelve, ademas del total, **la asignacion por lote**: lo
 comprometido se imputa a los lotes mas viejos primero, y cada lote responde su disponible propio. El
 unico orden de ingreso que el inventario tiene es el historial (`recorded_seq` del primer ingreso de
-cada lote en ese almacen), asi que hace falta un puerto de lectura nuevo para preguntarlo. Queda
-fuera: FEFO, que necesita el vencimiento del lote y ese dato es del catalogo.
+cada lote en ese almacen), asi que hace falta un puerto de lectura nuevo para preguntarlo. **El codigo
+de lote no se reutiliza** (L21): una partida agotada no vuelve a entrar, asi que el primer ingreso
+historico *es* su antiguedad y no hay reentrada que distinguir. Queda fuera: FEFO, que necesita el
+vencimiento del lote y ese dato es del catalogo.
 
 S6 — **La existencia lleva version.** `stock` gana `version integer not null default 0`. `saveMany`
 compara y rechaza una escritura con la version vieja con un error con nombre propio, en vez de pisar
@@ -301,3 +303,77 @@ postgres **205**. La documentacion de los dos paquetes dejo de decir que el aguj
 Lo que queda abierto de este arreglo, dicho sin maquillar: una reconstruccion paga una lectura extra de
 las existencias de la empresa (las mismas que borra enseguida) y una segunda reconstruccion sobre un
 historial sin cambios sube la version uno por corrida; las cantidades no cambian.
+
+L20 — Los benchmarks encontraron un defecto real en T4, y la migracion quedo verificada.
+
+**El defecto.** `firstEntryOrder` tardaba **103 s con 1.000.000 de movimientos** y 500 lotes, y crecia
+con el historial y no con los lotes. La causa no era el indice —`movement_lot_arrival` estaba bien— sino
+la forma de la consulta: el cruce `join unnest(...) on asked.lot_id is not distinct from
+movement.destination_lot_id` no sirve como prefijo del indice, asi que el planificador terminaba
+ordenando **499 millones** de filas (el producto entre las 500 claves y el historial). Medido con
+`EXPLAIN (ANALYZE, BUFFERS)`: 186 s con los lotes entrando al principio y **305 s** con los lotes
+repartidos en el historial, que es el caso realista.
+
+Arreglado sin tocar el puerto ni la semantica: cada identidad se resuelve con una subconsulta
+correlacionada —el `min(recorded_seq)` de su tramo en el indice— y el lote se compara con **igualdad**,
+con el caso sin lote en una segunda consulta con `is null`. Resultado con el mismo millon de movimientos
+y los lotes repartidos: **22 a 53 ms** de mediana segun la carga de la maquina, `Index Cond` sobre las
+cuatro columnas y 500 busquedas de indice, ninguna fila ordenada. Los cinco casos de contrato del puerto siguen verdes, sin cambios.
+
+**El resto, medido y sin sorpresas** (1.000.000 de movimientos, 500 existencias, 200 reservas):
+`findByPairs` 9,2 ms; pagina por keyset de 101 filas 6,6 ms; `findMany` de una clave 4,0 ms;
+`saveMany` leyendo y escribiendo una fila 8,8 ms; `replaceAll` —la lectura de versiones de la epoca mas
+el reemplazo de 500 filas— 68,1 ms. El script queda en `packages/postgres/scripts/bench.mjs` para que
+los numeros se puedan reproducir.
+
+**La migracion.** Verificada sobre una base con **200.000 existencias** creada sin la columna:
+`alter table stock add column version integer not null default 0` tarda **5 ms** porque es solo
+metadatos, el chequeo como `not valid` mas `validate` tarda **69 ms**, y las 200.000 filas quedan en
+version `0`. Contra el motor: la fila migrada se lee con cantidad 10 y version 0, la primera escritura
+la deja en 20 y version 1, y la escritura que salio de la lectura vieja se rechaza con
+`StockVersionConflictError`. La receta quedo en §Migrar una base existente del README de postgres.
+
+L21 — Decision del humano sobre la reentrada de lotes, textual: «No se reutilizan los códigos de lote».
+Con eso el caso no existe: una partida agotada no vuelve a entrar, asi que el `min(recorded_seq)` del
+primer ingreso historico **es** la antiguedad del lote y no hace falta distinguir una reentrada de un
+ingreso original. S5 lo dice ahora en vez de dejarlo implicito. No hay codigo que cambiar y no hay
+costo nuevo: la regla del catalogo —un codigo de lote pertenece a una partida y no se recicla— es lo
+que sostiene el criterio, y por eso queda escrita. Si algun dia el catalogo empieza a reciclar codigos,
+esto vuelve a ser una decision abierta y la opcion correcta seria la edad desde el ultimo agotamiento,
+que pide caminar el historial del lote.
+
+L22 — Correccion de los cinco hallazgos de la revision del corte de rendimiento, todos de legibilidad y
+todos reales: (a) el sembrado del banco clavaba el tramo en 2.000 movimientos, asi que por encima del
+millon **los codigos de lote se repetian** y el ejemplo documentado de 5.000.000 sembraba justo la
+reentrada que el catalogo no permite —ahora el tramo se deriva de la escala y con un millon se siembran
+500 lotes distintos, verificado con `count(distinct)`—; (b) la «mediana» tomaba el elemento de arriba en
+muestras pares, ahora promedia los dos del medio; (c) el `EXPLAIN` usaba una copia a mano de la consulta
+del adaptador y ahora pide el plan de `FIRST_ENTRY_ORDER_SQL`, que es el texto que el adaptador ejecuta;
+(d) `#firstEntryOf` recibe una rama tipada y no un predicado SQL como texto; y (e) los numeros del JSDoc
+y del README ahora dicen el rango medido —**22 a 53 ms**— en vez de una cifra clavada, porque la mediana
+depende de la carga de la maquina aunque el plan sea el mismo.
+
+Tambien quedo un dato honesto que no estaba: una corrida de `pnpm check` fallo en
+`a registration of another company does not wait for the rebuild window`, y no se reprodujo ni aislada
+ni en la suite completa despues (205/205 dos veces). Es una prueba de ventana por tiempo, y queda como
+sospecha de inestabilidad, no como defecto confirmado.
+
+L23 — Las dos observaciones de la revision del corte de las correcciones, y la primera es una
+**repeticion**: al partir la consulta del orden de ingreso en dos ramas deje el segundo `filter` despues
+del primer `await`, que es exactamente el defecto que la primera revision de T3 me marco («captura antes
+de la primera lectura») y que yo habia arreglado en `AvailabilityQueries`. Las dos ramas se arman ahora
+antes de la primera consulta y hay un caso que lo fija: una sesion de mentira cambia el pedido mientras
+la primera consulta esta en vuelo, y las dos ramas tienen que usar la misma foto —falla con el codigo
+anterior, pasa con el arreglo—. La segunda: el banco afirma que el sembrado dejo exactamente
+`min(lotes, movimientos)` lotes distintos, en vez de que eso viva como un chequeo manual en este
+documento.
+
+Dejo escrito lo que aprendi, porque es lo unico que evita la tercera: **cada vez que una consulta pasa
+de una a dos llamadas, la captura de los argumentos va antes de la primera**. El defecto no lo encontro
+un test mio; lo encontro la revision, dos veces.
+
+L24 — Los dos ultimos hallazgos, cosmeticos y aplicados: `kinds` paso a `lotCountRows` en la asercion
+del banco, y el test del lector nombra `LOT_PARAMETER` en vez de indexar `parameters[3]` sin
+explicacion. Cuatro lineas, ninguna de comportamiento. Con esto la revision dejo de encontrar defectos y
+paso a encontrar nombres: la senal de que el codigo convergio. `pnpm check` verde: core 446, postgres
+206.
